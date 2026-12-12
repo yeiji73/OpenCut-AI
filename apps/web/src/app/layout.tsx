@@ -32,7 +32,8 @@ export default function RootLayout({
 				<BotIdClient protect={protectedRoutes} />
 				<JsonLd />
 				<GoogleAnalytics />
-				{process.env.NODE_ENV === "development" && (
+				{process.env.NODE_ENV === "development" &&
+					process.env.NEXT_PUBLIC_ENABLE_REACT_SCAN === "true" && (
 					<Script
 						src="//unpkg.com/react-scan/dist/auto.global.js"
 						crossOrigin="anonymous"

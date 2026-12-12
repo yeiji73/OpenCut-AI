@@ -95,6 +95,82 @@ def _replace_placeholders(obj: Any, replacements: dict[str, Any]) -> Any:
     return obj
 
 
+def _follow_text_target(
+    wf: dict[str, Any], node_id: str, prompt_text: str, visited: set[str] | None = None
+) -> bool:
+    """Follow upstream links from a positive conditioning node to inject prompt_text
+    into either a direct string field or a linked PrimitiveString/Multiline node.
+    """
+    if visited is None:
+        visited = set()
+    if node_id in visited or node_id not in wf:
+        return False
+    visited.add(node_id)
+
+    node = wf[node_id]
+    if not isinstance(node, dict):
+        return False
+    inputs = node.get("inputs")
+    if not isinstance(inputs, dict):
+        return False
+
+    # 1. If this node has a text/prompt/value/string input, check link first then raw str
+    for key in ("text", "prompt", "value", "string", "positive"):
+        if key not in inputs:
+            continue
+        val = inputs[key]
+        if isinstance(val, list) and len(val) >= 1 and isinstance(val[0], str):
+            if _follow_text_target(wf, val[0], prompt_text, visited):
+                return True
+        elif isinstance(val, str):
+            # Avoid overwriting non-prompt strings on loader/config nodes
+            class_type = str(node.get("class_type", ""))
+            if any(
+                k in class_type
+                for k in ("CLIPTextEncode", "TextEncode", "PrimitiveString", "String", "Prompt")
+            ):
+                inputs[key] = prompt_text
+                return True
+
+    # 2. Traverse conditioning passthrough nodes (e.g. LTXVConditioning, LTXVCropGuides)
+    for link_key in ("positive", "conditioning"):
+        val = inputs.get(link_key)
+        if isinstance(val, list) and len(val) >= 1 and isinstance(val[0], str):
+            if _follow_text_target(wf, val[0], prompt_text, visited):
+                return True
+
+    return False
+
+
+def _collect_negative_node_ids(wf: dict[str, Any]) -> set[str]:
+    """Collect node IDs reachable from 'negative' conditioning inputs so we never overwrite them."""
+    neg_ids: set[str] = set()
+    stack: list[str] = []
+    for node in wf.values():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        neg = inputs.get("negative")
+        if isinstance(neg, list) and len(neg) >= 1 and isinstance(neg[0], str):
+            stack.append(neg[0])
+
+    while stack:
+        nid = stack.pop()
+        if nid in neg_ids or nid not in wf:
+            continue
+        neg_ids.add(nid)
+        n = wf[nid]
+        if not isinstance(n, dict) or not isinstance(n.get("inputs"), dict):
+            continue
+        for k in ("negative", "text", "prompt", "value", "string"):
+            v = n["inputs"].get(k)
+            if isinstance(v, list) and len(v) >= 1 and isinstance(v[0], str):
+                stack.append(v[0])
+    return neg_ids
+
+
 def _auto_inject_parameters(
     workflow: dict[str, Any],
     prompt_text: str,
@@ -104,38 +180,62 @@ def _auto_inject_parameters(
     seed: int,
     had_prompt_placeholder: bool,
 ) -> dict[str, Any]:
-    """Heuristically inject prompt and seed into standard ComfyUI API workflows
-    when explicit {{PROMPT}} placeholders were not used.
+    """Graph-aware injection of positive prompt and seed into ComfyUI API workflows
+    (supports LTX-2.3/2.5 subgraphs, PrimitiveStringMultiline, MiniMax H3, etc.).
     """
     wf = copy.deepcopy(workflow)
 
-    positive_injected = had_prompt_placeholder
+    # Randomize seed on sampler / noise nodes for fresh generations
     for _node_id, node in wf.items():
         if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for seed_key in ("seed", "noise_seed"):
+            if seed_key in inputs and isinstance(inputs[seed_key], int):
+                inputs[seed_key] = seed
+
+    if had_prompt_placeholder:
+        return wf
+
+    # Priority 1: Follow `inputs["positive"]` graph links from samplers/guiders/conditioning
+    positive_injected = False
+    for _node_id, node in wf.items():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        pos = inputs.get("positive")
+        if isinstance(pos, list) and len(pos) >= 1 and isinstance(pos[0], str):
+            if _follow_text_target(wf, pos[0], prompt_text):
+                positive_injected = True
+                break
+
+    if positive_injected:
+        return wf
+
+    # Priority 2: Fallback scan, explicitly excluding any negative-branch nodes
+    neg_ids = _collect_negative_node_ids(wf)
+    for node_id, node in wf.items():
+        if node_id in neg_ids or not isinstance(node, dict):
             continue
         class_type = str(node.get("class_type", ""))
         inputs = node.get("inputs")
         if not isinstance(inputs, dict):
             continue
-
-        # Randomize seed on sampler / noise nodes for fresh generations
-        for seed_key in ("seed", "noise_seed"):
-            if seed_key in inputs and isinstance(inputs[seed_key], int):
-                inputs[seed_key] = seed
-
-        # Inject positive prompt into the first suitable text encoder node
-        if not positive_injected and (
-            "CLIPTextEncode" in class_type
-            or "Prompt" in class_type
-            or "TextEncode" in class_type
+        meta_title = str(node.get("_meta", {}).get("title", "")).lower()
+        if "negative" in meta_title:
+            continue
+        if any(
+            k in class_type
+            for k in ("CLIPTextEncode", "TextEncode", "PrimitiveString", "Prompt")
         ):
-            meta_title = str(node.get("_meta", {}).get("title", "")).lower()
-            if "negative" not in meta_title:
-                for text_key in ("text", "prompt", "positive"):
-                    if text_key in inputs and isinstance(inputs[text_key], str):
-                        inputs[text_key] = prompt_text
-                        positive_injected = True
-                        break
+            for text_key in ("text", "value", "prompt", "string"):
+                if text_key in inputs and isinstance(inputs[text_key], str):
+                    inputs[text_key] = prompt_text
+                    return wf
 
     return wf
 

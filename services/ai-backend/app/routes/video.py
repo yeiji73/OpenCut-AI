@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.services.comfyui_video import run_comfyui_generation, test_comfyui_connection
 from app.services.model_backend import llm_backend
 
 logger = logging.getLogger(__name__)
@@ -71,11 +72,17 @@ class VideoGenerateRequest(BaseModel):
     duration: int = Field(default=5, ge=1, le=15)
     width: int = Field(default=1920, ge=256, le=3840)
     height: int = Field(default=1080, ge=256, le=2160)
-    provider: str = Field(default="seedance", description="replicate, seedance, stability, luma, or local")
+    provider: str = Field(default="seedance", description="replicate, seedance, stability, luma, local, or comfyui")
     model: str = Field(default="", description="Specific model ID within provider")
     mode: str = Field(default="text-to-video")
     imageUrl: str = Field(default="")
     videoUrl: str = Field(default="")
+    comfyuiUrl: str = Field(default="", description="Custom ComfyUI server URL")
+    comfyuiWorkflow: str = Field(default="", description="ComfyUI API format workflow JSON")
+
+
+class ComfyUITestRequest(BaseModel):
+    comfyuiUrl: str = Field(default="")
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +195,20 @@ async def generate_video(req: VideoGenerateRequest, request: Request) -> dict:
         asyncio.create_task(_run_luma_generation(job_id, req, api_key))
     elif req.provider == "local":
         asyncio.create_task(_run_local_generation(job_id, req))
+    elif req.provider == "comfyui":
+        asyncio.create_task(
+            run_comfyui_generation(
+                job_id=job_id,
+                jobs_store=_jobs,
+                prompt=req.prompt,
+                duration=req.duration,
+                width=req.width,
+                height=req.height,
+                model_id=req.model,
+                comfyui_url=req.comfyuiUrl,
+                comfyui_workflow=req.comfyuiWorkflow,
+            )
+        )
     else:
         _jobs[job_id]["status"] = "failed"
         _jobs[job_id]["error"] = f"Unknown provider: {req.provider}"
@@ -199,6 +220,12 @@ async def generate_video(req: VideoGenerateRequest, request: Request) -> dict:
         "prompt": req.prompt,
         "provider": req.provider,
     }
+
+
+@router.post("/comfyui/test")
+async def test_comfyui(req: ComfyUITestRequest) -> dict:
+    """Test connectivity to a local or remote ComfyUI server."""
+    return await test_comfyui_connection(req.comfyuiUrl)
 
 
 @router.post("/transcode-alpha")

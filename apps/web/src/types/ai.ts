@@ -351,7 +351,7 @@ export interface ReelTemplate {
 }
 
 // Video generation types
-export type VideoProvider = "replicate" | "seedance" | "stability" | "luma" | "kling" | "local";
+export type VideoProvider = "replicate" | "seedance" | "stability" | "luma" | "kling" | "local" | "comfyui";
 
 export type VideoGenMode = "text-to-video" | "image-to-video" | "video-to-video";
 
@@ -365,6 +365,8 @@ export interface VideoGenRequest {
 	mode?: VideoGenMode;
 	imageUrl?: string;
 	videoUrl?: string;
+	comfyuiUrl?: string;
+	comfyuiWorkflow?: string;
 }
 
 export interface VideoGenResult {

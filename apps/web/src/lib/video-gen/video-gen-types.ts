@@ -1,4 +1,6 @@
-export type VideoProvider = "replicate" | "seedance" | "stability" | "luma" | "kling" | "local";
+import { COMFYUI_VIDEO_MODELS } from "@/lib/video-gen/comfyui-provider";
+
+export type VideoProvider = "replicate" | "seedance" | "stability" | "luma" | "kling" | "local" | "comfyui";
 
 export type VideoGenMode = "text-to-video" | "image-to-video" | "video-to-video";
 
@@ -104,6 +106,7 @@ export const VIDEO_MODELS: VideoModel[] = [
 		aspectRatios: ["16:9", "9:16", "1:1"],
 		costLabel: "Free (local GPU)",
 	},
+	...COMFYUI_VIDEO_MODELS,
 ];
 
 export const VIDEO_ASPECT_RATIOS = [
@@ -184,5 +187,5 @@ export function getProviderConfig(provider: VideoProvider): VideoGenProviderConf
 }
 
 export function isProviderKeyRequired(provider: VideoProvider): boolean {
-	return provider !== "local";
+	return provider !== "local" && provider !== "comfyui";
 }

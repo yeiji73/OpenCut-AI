@@ -8,6 +8,7 @@ import {
 	isProviderKeyRequired,
 	type VideoGenMode,
 } from "@/lib/video-gen/video-gen-types";
+import { getComfyUIUrl, getComfyUIWorkflow } from "@/lib/video-gen/comfyui-provider";
 import type { VideoGenRequest, } from "@/types/ai";
 
 export type VideoGenStatus = "idle" | "enhancing" | "generating" | "polling" | "done" | "error";
@@ -98,6 +99,12 @@ export function useVideoGeneration(): UseVideoGenerationReturn {
 				model: m.id,
 				mode: genMode,
 				imageUrl: genMode === "image-to-video" ? imageUrl : undefined,
+				...(m.provider === "comfyui"
+					? {
+							comfyuiUrl: getComfyUIUrl(),
+							comfyuiWorkflow: getComfyUIWorkflow(m.id),
+						}
+					: {}),
 			};
 
 			try {
@@ -154,7 +161,10 @@ export function useVideoGeneration(): UseVideoGenerationReturn {
 					const pollResult = await aiClient.getVideoJob(jobId, m.provider);
 
 					if (pollResult.status === "completed" && pollResult.videoUrl) {
-						const completed = { ...job, status: "completed" as const, videoUrl: pollResult.videoUrl };
+						const resolvedUrl = pollResult.videoUrl.startsWith("/")
+							? `${aiClient.getBaseUrl().replace(/\/$/, "")}${pollResult.videoUrl}`
+							: pollResult.videoUrl;
+						const completed = { ...job, status: "completed" as const, videoUrl: resolvedUrl };
 						setCurrentJob(completed);
 						setJobs((prev) => prev.map((j) => (j.id === job.id ? completed : j)));
 						setStatus("done");

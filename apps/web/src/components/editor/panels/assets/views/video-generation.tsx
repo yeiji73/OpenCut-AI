@@ -37,6 +37,7 @@ import {
 	type VideoProvider,
 } from "@/lib/video-gen/video-gen-types";
 import { getApiKey } from "@/lib/api-keys";
+import { ComfyUISettingsBox } from "@/components/editor/panels/assets/views/comfyui-settings-box";
 
 const MODE_LABELS: Record<VideoGenMode, { label: string; icon: typeof VideoReplayIcon; desc: string }> = {
 	"text-to-video": { label: "Text → Video", icon: VideoReplayIcon, desc: "Generate video from a text prompt" },
@@ -164,6 +165,17 @@ export function VideoGenerationPanel({ className }: { className?: string }) {
 						>
 							Local
 						</button>
+						<button
+							className={cn(
+								"rounded px-1.5 py-0.5 text-[8px] transition-colors",
+								providerFilter === "comfyui"
+									? "bg-primary/10 text-primary font-medium"
+									: "text-muted-foreground hover:text-foreground",
+							)}
+							onClick={() => setProviderFilter("comfyui")}
+						>
+							ComfyUI
+						</button>
 					</div>
 				</div>
 
@@ -189,6 +201,11 @@ export function VideoGenerationPanel({ className }: { className?: string }) {
 						<p className="text-[8px] text-muted-foreground">{model.description}</p>
 					)}
 				</div>
+
+				{/* ComfyUI Server & Workflow Settings */}
+				{model?.provider === "comfyui" && (
+					<ComfyUISettingsBox modelId={model.id} modelName={model.name} />
+				)}
 
 				{/* Aspect Ratio */}
 				<div className="space-y-1">

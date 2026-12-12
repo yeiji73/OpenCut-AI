@@ -1,7 +1,11 @@
 import { useCallback, useRef, useState } from "react";
+import { toast } from "sonner";
 
+import { useEditor } from "@/hooks/use-editor";
 import { aiClient } from "@/lib/ai-client";
 import { getApiKey } from "@/lib/api-keys";
+import { processMediaAssets } from "@/lib/media/processing";
+import { buildVideoElement } from "@/lib/timeline/element-utils";
 import {
 	VIDEO_ASPECT_RATIOS,
 	getModelById,
@@ -49,6 +53,7 @@ export interface UseVideoGenerationReturn {
 }
 
 export function useVideoGeneration(): UseVideoGenerationReturn {
+	const editor = useEditor();
 	const [status, setStatus] = useState<VideoGenStatus>("idle");
 	const [progress, setProgress] = useState(0);
 	const [currentJob, setCurrentJob] = useState<VideoGenJob | null>(null);
@@ -201,34 +206,69 @@ export function useVideoGeneration(): UseVideoGenerationReturn {
 	}, []);
 
 	const addToTimeline = useCallback(
-		(videoUrl: string) => {
+		async (videoUrl: string) => {
 			const m = getModelById(selectedModel);
-			const ar = VIDEO_ASPECT_RATIOS.find((r) => r.id === selectedAspectRatio) || VIDEO_ASPECT_RATIOS[0];
+			const project = editor.project.getActive();
+			if (!project) {
+				toast.error("アクティブなプロジェクトが見つかりません。");
+				return;
+			}
 
-			const editor = (globalThis as Record<string, unknown>).__opencut_editor;
-			if (editor && typeof editor === "object" && "timeline" in editor) {
-				const editorObj = editor as { timeline: { addTrack: (args: { type: string }) => string; insertElement: (args: { element: Record<string, unknown>; placement: Record<string, unknown> }) => void; getTracks: () => Array<{ id: string }> } };
-				const trackId = editorObj.timeline.addTrack({ type: "video" });
-				editorObj.timeline.insertElement({
-					element: {
-						type: "video",
-						name: `AI Video — ${m?.name || "Generated"}`,
-						duration: duration,
-						startTime: 0,
-						trimStart: 0,
-						trimEnd: 0,
-						sourceDuration: duration,
-						transform: { scale: 1, position: { x: 0, y: 0 }, rotate: 0 },
-						opacity: 1,
-						url: videoUrl,
-						width: ar.width,
-						height: ar.height,
-					},
-					placement: { trackId, position: "after" },
+			const toastId = toast.loading("動画をタイムラインに追加しています...");
+			try {
+				const resolvedUrl = videoUrl.startsWith("/")
+					? `${aiClient.getBaseUrl().replace(/\/$/, "")}${videoUrl}`
+					: videoUrl;
+
+				const res = await fetch(resolvedUrl);
+				if (!res.ok) {
+					throw new Error(`動画の取得に失敗しました (HTTP ${res.status})`);
+				}
+				const blob = await res.blob();
+				const safeModel = (m?.id || "ai-video").replace(/[^a-zA-Z0-9_-]/g, "_");
+				const ext = blob.type.includes("webm") ? "webm" : "mp4";
+				const file = new File([blob], `${safeModel}_${Date.now()}.${ext}`, {
+					type: blob.type || "video/mp4",
 				});
+
+				const processed = await processMediaAssets({ files: [file] });
+				const asset = processed[0];
+				if (!asset) {
+					throw new Error("動画メタデータの解析に失敗しました。");
+				}
+
+				const mediaId = await editor.media.addMediaAsset({
+					projectId: project.metadata.id,
+					asset: {
+						...asset,
+						name: `AI Video — ${m?.name || "Generated"}`,
+					},
+				});
+
+				const startTime = editor.playback.getCurrentTime();
+				const clipDuration = asset.duration || duration;
+				const element = buildVideoElement({
+					mediaId,
+					name: `AI Video — ${m?.name || "Generated"}`,
+					duration: clipDuration,
+					startTime,
+				});
+
+				editor.timeline.insertElement({
+					element,
+					placement: { mode: "auto" },
+				});
+
+				toast.success("タイムラインに追加しました！", { id: toastId });
+			} catch (err) {
+				console.error("Failed to add generated video to timeline:", err);
+				toast.error(
+					err instanceof Error ? err.message : "タイムラインへの追加に失敗しました",
+					{ id: toastId },
+				);
 			}
 		},
-		[selectedModel, selectedAspectRatio, duration],
+		[editor, selectedModel, duration],
 	);
 
 	const clearJob = useCallback((jobId: string) => {

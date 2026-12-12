@@ -75,7 +75,7 @@ async def test_comfyui_connection(raw_url: str | None) -> dict[str, Any]:
         return {
             "connected": False,
             "url": base_url,
-            "error": str(exc),
+            "error": str(exc) or f"{type(exc).__name__} (check ComfyUI --listen 0.0.0.0 and firewall port 8188)",
         }
 
 

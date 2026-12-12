@@ -93,9 +93,27 @@ export function ComfyUISettingsBox({
 
 			{/* ComfyUI Server URL */}
 			<div className="space-y-1">
-				<span className="text-[8px] text-muted-foreground">
-					ComfyUI Server URL (Stability Matrix or Colab Tunnel)
-				</span>
+				<div className="flex items-center justify-between gap-1">
+					<span className="text-[8px] text-muted-foreground">
+						ComfyUI Server URL (Stability Matrix or Colab Tunnel)
+					</span>
+					<div className="flex gap-1">
+						<button
+							type="button"
+							onClick={() => handleUrlChange("http://100.95.172.4:8188")}
+							className="rounded border border-border px-1 py-0.5 text-[7px] text-muted-foreground hover:text-foreground hover:border-primary/40"
+						>
+							RTX 4070 Ti
+						</button>
+						<button
+							type="button"
+							onClick={() => handleUrlChange("http://127.0.0.1:8188")}
+							className="rounded border border-border px-1 py-0.5 text-[7px] text-muted-foreground hover:text-foreground hover:border-primary/40"
+						>
+							Local
+						</button>
+					</div>
+				</div>
 				<div className="flex gap-1">
 					<input
 						type="url"

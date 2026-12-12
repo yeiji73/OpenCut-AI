@@ -9,6 +9,7 @@ import { webEnv } from "@opencut-ai/env/web";
 import { Inter } from "next/font/google";
 import { JsonLd } from "@/components/seo/json-ld";
 import { GoogleAnalytics } from "@/components/seo/google-analytics";
+import { DomTranslateGuard } from "@/components/dom-translate-guard";
 
 const siteFont = Inter({ subsets: ["latin"] });
 
@@ -48,6 +49,7 @@ export default function RootLayout({
 					disableTransitionOnChange={true}
 				>
 					<TooltipProvider>
+						<DomTranslateGuard />
 						<Toaster />
 						{process.env.NEXT_PUBLIC_DATABUDDY_CLIENT_ID && (
 							<Script

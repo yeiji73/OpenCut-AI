@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useEditor } from "@/hooks/use-editor";
@@ -52,12 +52,35 @@ export interface UseVideoGenerationReturn {
 	clearError: () => void;
 }
 
+const VIDEO_GEN_JOBS_STORAGE_KEY = "opencut_video_gen_jobs_v1";
+
+function loadSavedJobs(): VideoGenJob[] {
+	if (typeof window === "undefined") return [];
+	try {
+		const raw = localStorage.getItem(VIDEO_GEN_JOBS_STORAGE_KEY);
+		if (!raw) return [];
+		const parsed = JSON.parse(raw);
+		return Array.isArray(parsed) ? parsed.slice(0, 20) : [];
+	} catch {
+		return [];
+	}
+}
+
 export function useVideoGeneration(): UseVideoGenerationReturn {
 	const editor = useEditor();
 	const [status, setStatus] = useState<VideoGenStatus>("idle");
 	const [progress, setProgress] = useState(0);
 	const [currentJob, setCurrentJob] = useState<VideoGenJob | null>(null);
-	const [jobs, setJobs] = useState<VideoGenJob[]>([]);
+	const [jobs, setJobs] = useState<VideoGenJob[]>(() => loadSavedJobs());
+
+	useEffect(() => {
+		try {
+			const completed = jobs.filter((j) => j.status === "completed" && j.videoUrl).slice(0, 20);
+			localStorage.setItem(VIDEO_GEN_JOBS_STORAGE_KEY, JSON.stringify(completed));
+		} catch {
+			// ignore storage quota errors
+		}
+	}, [jobs]);
 	const [error, setError] = useState<string | null>(null);
 	const [selectedModel, setSelectedModel] = useState("runway-gen3-alpha");
 	const [selectedAspectRatio, setSelectedAspectRatio] = useState("16:9");

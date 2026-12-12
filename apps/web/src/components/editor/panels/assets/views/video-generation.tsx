@@ -402,13 +402,13 @@ export function VideoGenerationPanel({ className }: { className?: string }) {
 				)}
 
 				{/* Generation History */}
-				{jobs.length > 1 && (
+				{(currentJob ? jobs.length > 1 : jobs.length > 0) && (
 					<div className="space-y-1">
 						<span className="text-[9px] font-medium text-muted-foreground">
 							Previous Generations ({jobs.length})
 						</span>
 						<div className="space-y-1 max-h-32 overflow-y-auto">
-							{jobs.slice(1).map((job) => (
+							{(currentJob ? jobs.slice(1) : jobs).map((job) => (
 								<div
 									key={job.id}
 									className="rounded border p-1.5 flex items-center gap-2"

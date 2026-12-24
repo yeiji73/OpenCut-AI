@@ -64,7 +64,7 @@ export interface ServicesStatus {
 	active_model: string | null;
 }
 
-const HEALTH_TIMEOUT_MS = 5_000;
+const HEALTH_TIMEOUT_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 120_000;
 const LLM_TIMEOUT_MS = 600_000; // 10 min — LLM generation can be slow on CPU
 
@@ -85,7 +85,10 @@ function classifyError(error: unknown): { message: string; errorType: AIErrorTyp
 		return { message: error.message, errorType: error.errorType };
 	}
 
-	if (error instanceof DOMException && error.name === "AbortError") {
+	if (
+		(error instanceof DOMException || error instanceof Error) &&
+		(error.name === "AbortError" || error.name === "TimeoutError")
+	) {
 		return {
 			message: "Request timed out. The AI backend may be overloaded or starting up.",
 			errorType: "timeout",
@@ -237,7 +240,10 @@ class AIClient {
 	): Promise<T> {
 		const url = `${this.baseUrl}${endpoint}`;
 		const controller = new AbortController();
-		const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+		const timeoutId = setTimeout(
+			() => controller.abort(new DOMException("Request timed out", "TimeoutError")),
+			timeoutMs,
+		);
 
 		try {
 			const response = await fetch(url, {
@@ -258,7 +264,7 @@ class AIClient {
 				);
 			}
 
-			return response.json() as Promise<T>;
+			return (await response.json()) as T;
 		} catch (error) {
 			if (error instanceof AIClientError) throw error;
 			const classified = classifyError(error);
@@ -275,7 +281,10 @@ class AIClient {
 	): Promise<T> {
 		const url = `${this.baseUrl}${endpoint}`;
 		const controller = new AbortController();
-		const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+		const timeoutId = setTimeout(
+			() => controller.abort(new DOMException("Request timed out", "TimeoutError")),
+			timeoutMs,
+		);
 
 		try {
 			const response = await fetch(url, {
@@ -293,7 +302,7 @@ class AIClient {
 				);
 			}
 
-			return response.json() as Promise<T>;
+			return (await response.json()) as T;
 		} catch (error) {
 			if (error instanceof AIClientError) throw error;
 			const classified = classifyError(error);
@@ -1802,7 +1811,7 @@ class AIClient {
 		return this.request("/api/youtube/ingest", {
 			method: "POST",
 			body: JSON.stringify({ url, ownership_confirmed: ownershipConfirmed, language }),
-		});
+		}, LLM_TIMEOUT_MS);
 	}
 
 	/** Poll YouTube job status. */
@@ -1828,7 +1837,7 @@ class AIClient {
 				max_clip_duration: config.maxDuration ?? 90,
 				max_clips: config.maxClips ?? 10,
 			}),
-		});
+		}, LLM_TIMEOUT_MS);
 	}
 
 	/** Generate selected clips as reels. */
@@ -1848,7 +1857,7 @@ class AIClient {
 				add_hook: config.addHook ?? false,
 				resolution: config.resolution ?? "1080",
 			}),
-		});
+		}, LLM_TIMEOUT_MS);
 	}
 
 	// ── Engagement Scoring ───────────────────────────────────────────

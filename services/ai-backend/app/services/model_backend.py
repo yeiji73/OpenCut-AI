@@ -59,6 +59,18 @@ class LLMBackend:
     def default_model(self) -> str:
         return settings.OLLAMA_DEFAULT_MODEL
 
+    @property
+    def openai_api_base(self) -> str:
+        return settings.OPENAI_API_BASE
+
+    @property
+    def openai_api_key(self) -> str:
+        return settings.OPENAI_API_KEY
+
+    @property
+    def openai_model(self) -> str:
+        return settings.OPENAI_MODEL
+
     # ── Backend selection ─────────────────────────────────────────────
 
     async def _is_turboquant_ready(self) -> bool:
@@ -266,6 +278,130 @@ class LLMBackend:
                     except (json.JSONDecodeError, IndexError):
                         continue
 
+    # ── OpenAI-Compatible methods (Atomic Chat etc.) ─────────────────
+
+    def _openai_client(self) -> httpx.AsyncClient:
+        headers = {}
+        if self.openai_api_key:
+            headers["Authorization"] = f"Bearer {self.openai_api_key}"
+        return httpx.AsyncClient(
+            base_url=self.openai_api_base,
+            headers=headers,
+            timeout=httpx.Timeout(settings.OLLAMA_TIMEOUT, connect=10.0),
+        )
+
+    async def _resolve_openai_model(self, model: str | None = None) -> str:
+        """Resolve the model name to use for OpenAI-compatible completions."""
+        if model:
+            return model
+        if self.openai_model:
+            return self.openai_model
+
+        try:
+            async with self._openai_client() as client:
+                resp = await client.get("/models")
+                if resp.status_code == 200:
+                    data = resp.json()
+                    models = data.get("data", [])
+                    if models:
+                        detected = models[0].get("id")
+                        logger.info("Auto-detected OpenAI/Atomic Chat model: %s", detected)
+                        return detected
+        except Exception as e:
+            logger.warning("Failed to auto-detect OpenAI/Atomic Chat models: %s", e)
+
+        return "default"
+
+    async def _openai_generate(
+        self,
+        prompt: str,
+        model: str | None = None,
+        system: str | None = None,
+        format: str | None = None,
+    ) -> str:
+        resolved_model = await self._resolve_openai_model(model)
+        messages: list[dict[str, str]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+
+        payload: dict[str, Any] = {
+            "model": resolved_model,
+            "messages": messages,
+            "stream": False,
+        }
+        if format == "json":
+            payload["response_format"] = {"type": "json_object"}
+
+        async with self._openai_client() as client:
+            resp = await client.post("/chat/completions", json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+            choices = data.get("choices", [])
+            if choices:
+                return choices[0].get("message", {}).get("content", "")
+            return ""
+
+    async def _openai_generate_stream(
+        self,
+        prompt: str,
+        model: str | None = None,
+        system: str | None = None,
+    ) -> AsyncIterator[str]:
+        resolved_model = await self._resolve_openai_model(model)
+        messages: list[dict[str, str]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+
+        payload: dict[str, Any] = {
+            "model": resolved_model,
+            "messages": messages,
+            "stream": True,
+        }
+
+        async with self._openai_client() as client:
+            async with client.stream("POST", "/chat/completions", json=payload) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data: "):
+                        continue
+                    data_str = line[6:]
+                    if data_str.strip() == "[DONE]":
+                        break
+                    try:
+                        data = json.loads(data_str)
+                        delta = data.get("choices", [{}])[0].get("delta", {})
+                        token = delta.get("content", "")
+                        if token:
+                            yield token
+                    except (json.JSONDecodeError, IndexError):
+                        continue
+
+    async def _openai_chat(
+        self,
+        messages: list[dict[str, str]],
+        model: str | None = None,
+        temperature: float | None = None,
+    ) -> str:
+        resolved_model = await self._resolve_openai_model(model)
+        payload: dict[str, Any] = {
+            "model": resolved_model,
+            "messages": messages,
+            "stream": False,
+        }
+        if temperature is not None:
+            payload["temperature"] = temperature
+
+        async with self._openai_client() as client:
+            resp = await client.post("/chat/completions", json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+            choices = data.get("choices", [])
+            if choices:
+                return choices[0].get("message", {}).get("content", "")
+            return ""
+
     # ── Unified public interface ──────────────────────────────────────
 
     async def generate(
@@ -275,7 +411,10 @@ class LLMBackend:
         system: str | None = None,
         format: str | None = None,
     ) -> str:
-        """Generate a completion — routes to TurboQuant or Ollama."""
+        """Generate a completion — routes to OpenAI (Atomic Chat), TurboQuant, or Ollama."""
+        if self.backend_mode == "openai":
+            return await self._openai_generate(prompt, model, system, format)
+
         if await self._should_use_turboquant():
             try:
                 logger.debug("Routing generate to TurboQuant")
@@ -293,6 +432,11 @@ class LLMBackend:
         system: str | None = None,
     ) -> AsyncIterator[str]:
         """Stream tokens from the active backend."""
+        if self.backend_mode == "openai":
+            async for token in self._openai_generate_stream(prompt, model, system):
+                yield token
+            return
+
         if await self._should_use_turboquant():
             try:
                 logger.debug("Routing generate_stream to TurboQuant")
@@ -313,11 +457,22 @@ class LLMBackend:
         system: str | None = None,
         _retries: int = 1,
     ) -> dict[str, Any]:
-        """Generate a JSON response — routes to TurboQuant or Ollama.
+        """Generate a JSON response — routes to OpenAI (Atomic Chat), TurboQuant, or Ollama.
 
         Retries once on parse failure since smaller models sometimes
         produce malformed JSON on the first attempt.
         """
+        if self.backend_mode == "openai":
+            for attempt in range(_retries + 1):
+                try:
+                    raw = await self._openai_generate(prompt, model, system, format="json")
+                    return _parse_json_response(raw)
+                except ValueError as e:
+                    if attempt < _retries:
+                        logger.warning("OpenAI JSON parse failed (attempt %d), retrying: %s", attempt + 1, e)
+                        continue
+                    raise
+
         if await self._should_use_turboquant():
             try:
                 logger.debug("Routing generate_json to TurboQuant")
@@ -346,7 +501,10 @@ class LLMBackend:
         model: str | None = None,
         temperature: float | None = None,
     ) -> str:
-        """Multi-turn chat — routes to TurboQuant or Ollama."""
+        """Multi-turn chat — routes to OpenAI (Atomic Chat), TurboQuant, or Ollama."""
+        if self.backend_mode == "openai":
+            return await self._openai_chat(messages, model, temperature)
+
         if await self._should_use_turboquant():
             try:
                 logger.debug("Routing chat to TurboQuant")
@@ -359,6 +517,14 @@ class LLMBackend:
 
     async def check_available(self) -> bool:
         """Check if any LLM backend is available."""
+        if self.backend_mode == "openai":
+            try:
+                async with self._openai_client() as client:
+                    resp = await client.get("/models")
+                    return resp.status_code == 200
+            except Exception:
+                return False
+
         if await self._is_turboquant_ready():
             return True
         # Fall back to checking Ollama
@@ -394,7 +560,24 @@ class LLMBackend:
             except Exception:
                 pass
 
-        active_backend = "turboquant" if tq_ready and self.backend_mode != "ollama" else "ollama"
+        # Check OpenAI-compatible (Atomic Chat) status
+        openai_available = False
+        openai_models = []
+        if self.backend_mode == "openai":
+            try:
+                async with self._openai_client() as client:
+                    resp = await client.get("/models")
+                    if resp.status_code == 200:
+                        openai_available = True
+                        openai_models = resp.json().get("data", [])
+            except Exception:
+                pass
+
+        active_backend = (
+            "openai"
+            if self.backend_mode == "openai"
+            else ("turboquant" if tq_ready and self.backend_mode != "ollama" else "ollama")
+        )
 
         return {
             "active_backend": active_backend,
@@ -410,6 +593,11 @@ class LLMBackend:
                 "url": self.turboquant_url,
                 "active_model": tq_model,
                 "kv_cache_bits": settings.KV_CACHE_BITS,
+            },
+            "openai": {
+                "available": openai_available,
+                "url": self.openai_api_base,
+                "models": openai_models,
             },
         }
 

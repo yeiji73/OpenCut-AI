@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     OLLAMA_DEFAULT_MODEL: str = "llama3.2:1b"
     OLLAMA_TIMEOUT: int = 300
 
+    # OpenAI-Compatible Backend (e.g. Atomic Chat on port 3236)
+    OPENAI_API_BASE: str = "http://host.docker.internal:3236/v1"
+    OPENAI_API_KEY: str = "noop"
+    OPENAI_MODEL: str = ""
+
     # AI Memory Budget & Model Tiers
     AI_MEMORY_BUDGET: str = "auto"  # "auto", "4GB", "8GB", "16GB", "32GB"
     AI_MODEL_TIER: str = "auto"  # "lite", "standard", "pro", "auto"

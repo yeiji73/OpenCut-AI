@@ -45,6 +45,27 @@ async def llm_status() -> dict:
     status = await llm_backend.get_status()
     ollama = status["ollama"]
     tq = status["turboquant"]
+    openai_info = status.get("openai", {"available": False, "url": "", "models": []})
+
+    if status["active_backend"] == "openai":
+        openai_models = [
+            {"name": m.get("id", "default"), "size": 0, "modified_at": ""}
+            for m in openai_info.get("models", [])
+            if isinstance(m, dict)
+        ]
+        default_openai_model = llm_backend.openai_model or (
+            openai_models[0]["name"] if openai_models else "atomic-chat"
+        )
+        return {
+            "available": openai_info["available"],
+            "url": openai_info["url"],
+            "default_model": default_openai_model,
+            "active_backend": "openai",
+            "turboquant_available": tq["available"],
+            "turboquant_model": tq["active_model"],
+            "kv_cache_bits": tq["kv_cache_bits"],
+            "models": openai_models,
+        }
 
     return {
         "available": ollama["available"] or tq["available"],

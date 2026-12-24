@@ -91,8 +91,13 @@ services:
       - OPENCUTAI_AI_MEMORY_BUDGET=${AI_MEMORY_BUDGET:-auto}
       - OPENCUTAI_AI_MODEL_TIER=${AI_MODEL_TIER:-auto}
       - OPENCUTAI_KV_CACHE_BITS=${KV_CACHE_BITS:-4}
-      - OPENCUTAI_AI_LLM_BACKEND=${AI_LLM_BACKEND:-auto}
+      - OPENCUTAI_AI_LLM_BACKEND=${AI_LLM_BACKEND:-openai}
+      - OPENCUTAI_OPENAI_API_BASE=${OPENAI_API_BASE:-http://host.docker.internal:3236/v1}
+      - OPENCUTAI_OPENAI_API_KEY=${OPENAI_API_KEY:-noop}
+      - OPENCUTAI_OPENAI_MODEL=${OPENAI_MODEL:-}
       - OPENCUTAI_SARVAM_API_KEY=${SARVAM_API_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ai_models:/app/models
       - ai_generated:/app/generated

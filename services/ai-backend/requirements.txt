@@ -15,7 +15,7 @@ soundfile>=0.12.0
 Pillow>=10.0.0
 
 # YouTube to Reels
-yt-dlp>=2024.01.01
+yt-dlp>=2026.12.12
 
 # Job queue (Redis, optional — falls back to in-memory)
 redis>=5.0.0

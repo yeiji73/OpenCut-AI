@@ -294,9 +294,17 @@ class BatchProcessor:
     async def _extract_playlist_videos(self, playlist_url: str) -> list[str]:
         """Extract individual video URLs from a YouTube playlist using yt-dlp."""
         import asyncio
+        import os
+        from app.config import settings
+
+        cookie_args = []
+        cookies_file = settings.YOUTUBE_COOKIES_FILE
+        if cookies_file and os.path.isfile(cookies_file) and os.path.getsize(cookies_file) > 0:
+            cookie_args = ["--cookies", cookies_file]
 
         cmd = [
             "yt-dlp",
+            *cookie_args,
             "--flat-playlist",
             "--dump-json",
             "--no-warnings",

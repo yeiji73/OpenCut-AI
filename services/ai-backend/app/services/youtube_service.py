@@ -50,6 +50,13 @@ class YouTubeService:
         os.makedirs(os.path.join(path, "clips"), exist_ok=True)
         return path
 
+    def _yt_dlp_cookie_args(self) -> list[str]:
+        """Return --cookies arguments if a non-empty cookies file is configured and present."""
+        cookies_file = settings.YOUTUBE_COOKIES_FILE
+        if cookies_file and os.path.isfile(cookies_file) and os.path.getsize(cookies_file) > 0:
+            return ["--cookies", cookies_file]
+        return []
+
     async def fetch_metadata(self, url: str) -> YouTubeVideoMeta:
         """Fetch video metadata using yt-dlp --dump-json without downloading."""
         video_id = extract_video_id(url)
@@ -58,6 +65,7 @@ class YouTubeService:
 
         cmd = [
             "yt-dlp",
+            *self._yt_dlp_cookie_args(),
             "--dump-json",
             "--no-download",
             "--no-warnings",
@@ -130,6 +138,7 @@ class YouTubeService:
 
         cmd = [
             "yt-dlp",
+            *self._yt_dlp_cookie_args(),
             "-x",
             "--audio-format", "wav",
             "--audio-quality", "0",
@@ -195,6 +204,7 @@ class YouTubeService:
         for sub_flag in ["--write-subs", "--write-auto-subs"]:
             cmd = [
                 "yt-dlp",
+                *self._yt_dlp_cookie_args(),
                 sub_flag,
                 "--sub-lang", sub_lang,
                 "--sub-format", "json3",
@@ -234,6 +244,7 @@ class YouTubeService:
         # Also try .vtt format as fallback
         cmd = [
             "yt-dlp",
+            *self._yt_dlp_cookie_args(),
             "--write-auto-subs",
             "--sub-lang", sub_lang,
             "--sub-format", "vtt",
@@ -419,6 +430,7 @@ class YouTubeService:
 
         cmd = [
             "yt-dlp",
+            *self._yt_dlp_cookie_args(),
             "-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
             "--merge-output-format", "mp4",
             "--no-playlist",

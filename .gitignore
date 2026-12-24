@@ -40,6 +40,7 @@ services/ai-backend/*.egg-info/
 # AI models and generated content
 ai-models/
 ai-generated/
+cookies/
 
 *.md
 !apps/web/content/changelog/**/*.md

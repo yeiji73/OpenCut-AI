@@ -100,6 +100,7 @@ class Settings(BaseSettings):
     YOUTUBE_MAX_CONCURRENT_JOBS: int = 3
     YOUTUBE_MAX_DAILY_JOBS: int = 20
     YOUTUBE_JOB_TTL_HOURS: int = 24
+    YOUTUBE_COOKIES_FILE: str = "/app/cookies/youtube_cookies.txt"
 
     # Engagement scoring weights (must sum to 1.0)
     ENGAGEMENT_HOOK_WEIGHT: float = 0.25

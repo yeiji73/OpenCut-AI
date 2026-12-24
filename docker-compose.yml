@@ -96,11 +96,13 @@ services:
       - OPENCUTAI_OPENAI_API_KEY=${OPENAI_API_KEY:-noop}
       - OPENCUTAI_OPENAI_MODEL=${OPENAI_MODEL:-}
       - OPENCUTAI_SARVAM_API_KEY=${SARVAM_API_KEY:-}
+      - OPENCUTAI_YOUTUBE_COOKIES_FILE=/app/cookies/youtube_cookies.txt
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - ai_models:/app/models
       - ai_generated:/app/generated
+      - ./cookies:/app/cookies:ro
     depends_on:
       ollama:
         condition: service_healthy

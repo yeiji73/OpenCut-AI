@@ -6,6 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { useYouTubeReelsStore } from "@/stores/youtube-reels-store";
 import { useEditor } from "@/hooks/use-editor";
 import { processMediaAssets } from "@/lib/media/processing";
+import { buildElementFromMedia } from "@/lib/timeline/element-utils";
+import { TIMELINE_CONSTANTS } from "@/constants/timeline-constants";
 import { toast } from "sonner";
 
 export function ExportPanel() {
@@ -48,14 +50,38 @@ export function ExportPanel() {
 			// Same pipeline as dragging a file into the assets panel
 			const processed = await processMediaAssets({ files: [file] });
 
+			let firstInsertedTime: number | null = null;
 			for (const asset of processed) {
-				await editor.media.addMediaAsset({
+				const mediaId = await editor.media.addMediaAsset({
 					projectId: activeProject.metadata.id,
 					asset,
 				});
+
+				// Also place the clip onto the timeline so it immediately appears in the preview
+				const startTime = editor.timeline.getTotalDuration();
+				const duration =
+					asset.duration ?? TIMELINE_CONSTANTS.DEFAULT_ELEMENT_DURATION;
+				const element = buildElementFromMedia({
+					mediaId,
+					mediaType: asset.type,
+					name: asset.name,
+					duration,
+					startTime,
+				});
+				editor.timeline.insertElement({
+					element,
+					placement: { mode: "auto" },
+				});
+				if (firstInsertedTime === null) {
+					firstInsertedTime = startTime;
+				}
 			}
 
-			toast.success(`Reel ${clipIndex + 1} added to assets`);
+			if (firstInsertedTime !== null) {
+				editor.playback.seek({ time: firstInsertedTime });
+			}
+
+			toast.success(`Reel ${clipIndex + 1} added to timeline`);
 		} catch (e) {
 			console.error("Failed to add reel to assets:", e);
 			toast.error("Failed to add reel to assets");

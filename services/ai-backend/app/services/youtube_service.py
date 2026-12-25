@@ -8,11 +8,14 @@ Handles:
 """
 
 import asyncio
+from contextlib import contextmanager
 import logging
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
+from typing import Iterator
 
 from app.config import settings
 from app.models.engagement import YouTubeVideoMeta
@@ -37,6 +40,86 @@ def extract_video_id(url: str) -> str | None:
     return None
 
 
+def resolve_youtube_cookies_file() -> str | None:
+    """Resolve the YouTube cookies file path.
+
+    Checks the explicitly configured YOUTUBE_COOKIES_FILE first, then falls back
+    to scanning its parent directory (e.g. /app/cookies) for browser-exported
+    cookie files such as www.youtube.com_cookies.txt.
+    """
+    configured = settings.YOUTUBE_COOKIES_FILE
+    if configured and os.path.isfile(configured) and os.path.getsize(configured) > 0:
+        return configured
+
+    search_dir = os.path.dirname(configured) if configured else "/app/cookies"
+    if not search_dir or not os.path.isdir(search_dir):
+        return None
+
+    candidates: list[tuple[int, float, str]] = []
+    try:
+        for entry in os.listdir(search_dir):
+            full_path = os.path.join(search_dir, entry)
+            if not os.path.isfile(full_path) or not entry.lower().endswith(".txt"):
+                continue
+            try:
+                size = os.path.getsize(full_path)
+                mtime = os.path.getmtime(full_path)
+            except OSError:
+                continue
+            if size <= 0:
+                continue
+            lower = entry.lower()
+            if "youtube" in lower:
+                priority = 0
+            elif "cookie" in lower:
+                priority = 1
+            else:
+                priority = 2
+            candidates.append((priority, -mtime, full_path))
+    except OSError:
+        return None
+
+    if not candidates:
+        return None
+
+    candidates.sort()
+    return candidates[0][2]
+
+
+@contextmanager
+def yt_dlp_cookie_args() -> Iterator[list[str]]:
+    """Yield --cookies arguments using a writable temporary copy of the cookies file.
+
+    Copying to a temp file avoids read-only filesystem errors when /app/cookies
+    is mounted :ro and yt-dlp attempts to write updated cookies back on exit.
+    """
+    cookies_file = resolve_youtube_cookies_file()
+    if not cookies_file:
+        logger.warning(
+            "No YouTube cookies file found (configured: %s). Proceeding without cookies.",
+            settings.YOUTUBE_COOKIES_FILE,
+        )
+        yield []
+        return
+
+    tmp_path: str | None = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix="yt_cookies_", suffix=".txt")
+        os.close(fd)
+        shutil.copyfile(cookies_file, tmp_path)
+        logger.info("Using YouTube cookies file: %s", cookies_file)
+        yield ["--cookies", tmp_path]
+    except OSError as exc:
+        logger.warning("Failed to stage temporary cookies file (%s); using original path.", exc)
+        yield ["--cookies", cookies_file]
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 class YouTubeService:
     """Service for downloading and managing YouTube video content."""
 
@@ -52,8 +135,8 @@ class YouTubeService:
 
     def _yt_dlp_cookie_args(self) -> list[str]:
         """Return --cookies arguments if a non-empty cookies file is configured and present."""
-        cookies_file = settings.YOUTUBE_COOKIES_FILE
-        if cookies_file and os.path.isfile(cookies_file) and os.path.getsize(cookies_file) > 0:
+        cookies_file = resolve_youtube_cookies_file()
+        if cookies_file:
             return ["--cookies", cookies_file]
         return []
 
@@ -63,22 +146,23 @@ class YouTubeService:
         if not video_id:
             raise ValueError(f"Invalid YouTube URL: {url}")
 
-        cmd = [
-            "yt-dlp",
-            *self._yt_dlp_cookie_args(),
-            "--dump-json",
-            "--no-download",
-            "--no-warnings",
-            "--no-playlist",
-            url,
-        ]
+        with yt_dlp_cookie_args() as cookie_args:
+            cmd = [
+                "yt-dlp",
+                *cookie_args,
+                "--dump-json",
+                "--no-download",
+                "--no-warnings",
+                "--no-playlist",
+                url,
+            ]
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await proc.communicate()
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await proc.communicate()
 
         if proc.returncode != 0:
             error_msg = stderr.decode().strip()
@@ -136,25 +220,26 @@ class YouTubeService:
         if os.path.exists(output_path):
             return output_path
 
-        cmd = [
-            "yt-dlp",
-            *self._yt_dlp_cookie_args(),
-            "-x",
-            "--audio-format", "wav",
-            "--audio-quality", "0",
-            "--no-playlist",
-            "--no-warnings",
-            "-o", os.path.join(job_dir, "audio.%(ext)s"),
-            url,
-        ]
+        with yt_dlp_cookie_args() as cookie_args:
+            cmd = [
+                "yt-dlp",
+                *cookie_args,
+                "-x",
+                "--audio-format", "wav",
+                "--audio-quality", "0",
+                "--no-playlist",
+                "--no-warnings",
+                "-o", os.path.join(job_dir, "audio.%(ext)s"),
+                url,
+            ]
 
-        logger.info("Downloading audio for job %s", job_id)
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await proc.communicate()
+            logger.info("Downloading audio for job %s", job_id)
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await proc.communicate()
 
         if proc.returncode != 0:
             error_msg = stderr.decode().strip()
@@ -202,25 +287,26 @@ class YouTubeService:
 
         # Try manual subs first, then auto-generated
         for sub_flag in ["--write-subs", "--write-auto-subs"]:
-            cmd = [
-                "yt-dlp",
-                *self._yt_dlp_cookie_args(),
-                sub_flag,
-                "--sub-lang", sub_lang,
-                "--sub-format", "json3",
-                "--skip-download",
-                "--no-playlist",
-                "--no-warnings",
-                "-o", os.path.join(job_dir, "subs.%(ext)s"),
-                url,
-            ]
+            with yt_dlp_cookie_args() as cookie_args:
+                cmd = [
+                    "yt-dlp",
+                    *cookie_args,
+                    sub_flag,
+                    "--sub-lang", sub_lang,
+                    "--sub-format", "json3",
+                    "--skip-download",
+                    "--no-playlist",
+                    "--no-warnings",
+                    "-o", os.path.join(job_dir, "subs.%(ext)s"),
+                    url,
+                ]
 
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await proc.communicate()
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                await proc.communicate()
 
             # Look for the downloaded subtitle file
             sub_path = None
@@ -242,25 +328,26 @@ class YouTubeService:
                 os.remove(sub_path)
 
         # Also try .vtt format as fallback
-        cmd = [
-            "yt-dlp",
-            *self._yt_dlp_cookie_args(),
-            "--write-auto-subs",
-            "--sub-lang", sub_lang,
-            "--sub-format", "vtt",
-            "--skip-download",
-            "--no-playlist",
-            "--no-warnings",
-            "-o", os.path.join(job_dir, "subs.%(ext)s"),
-            url,
-        ]
+        with yt_dlp_cookie_args() as cookie_args:
+            cmd = [
+                "yt-dlp",
+                *cookie_args,
+                "--write-auto-subs",
+                "--sub-lang", sub_lang,
+                "--sub-format", "vtt",
+                "--skip-download",
+                "--no-playlist",
+                "--no-warnings",
+                "-o", os.path.join(job_dir, "subs.%(ext)s"),
+                url,
+            ]
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        await proc.communicate()
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await proc.communicate()
 
         for f in os.listdir(job_dir):
             if f.endswith(".vtt"):
@@ -428,24 +515,25 @@ class YouTubeService:
             logger.info("Full video already downloaded for job %s", job_id)
             return output_path
 
-        cmd = [
-            "yt-dlp",
-            *self._yt_dlp_cookie_args(),
-            "-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
-            "--merge-output-format", "mp4",
-            "--no-playlist",
-            "--no-warnings",
-            "-o", os.path.join(job_dir, "full_video.%(ext)s"),
-            url,
-        ]
+        with yt_dlp_cookie_args() as cookie_args:
+            cmd = [
+                "yt-dlp",
+                *cookie_args,
+                "-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]",
+                "--merge-output-format", "mp4",
+                "--no-playlist",
+                "--no-warnings",
+                "-o", os.path.join(job_dir, "full_video.%(ext)s"),
+                url,
+            ]
 
-        logger.info("Downloading full video for job %s", job_id)
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await proc.communicate()
+            logger.info("Downloading full video for job %s", job_id)
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await proc.communicate()
 
         if proc.returncode != 0:
             error_msg = stderr.decode().strip()

@@ -294,29 +294,24 @@ class BatchProcessor:
     async def _extract_playlist_videos(self, playlist_url: str) -> list[str]:
         """Extract individual video URLs from a YouTube playlist using yt-dlp."""
         import asyncio
-        import os
-        from app.config import settings
+        from app.services.youtube_service import yt_dlp_cookie_args
 
-        cookie_args = []
-        cookies_file = settings.YOUTUBE_COOKIES_FILE
-        if cookies_file and os.path.isfile(cookies_file) and os.path.getsize(cookies_file) > 0:
-            cookie_args = ["--cookies", cookies_file]
+        with yt_dlp_cookie_args() as cookie_args:
+            cmd = [
+                "yt-dlp",
+                *cookie_args,
+                "--flat-playlist",
+                "--dump-json",
+                "--no-warnings",
+                playlist_url,
+            ]
 
-        cmd = [
-            "yt-dlp",
-            *cookie_args,
-            "--flat-playlist",
-            "--dump-json",
-            "--no-warnings",
-            playlist_url,
-        ]
-
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await proc.communicate()
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await proc.communicate()
 
         if proc.returncode != 0:
             logger.error("Playlist extraction failed: %s", stderr.decode()[:300])

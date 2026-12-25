@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { persist } from "zustand/middleware";
 import { aiClient } from "@/lib/ai-client";
 import type {
 	YouTubeVideoMeta,
@@ -80,7 +81,9 @@ const DEFAULT_CONFIG: ReelsConfig = {
 	language: null,
 };
 
-export const useYouTubeReelsStore = create<YouTubeReelsState>()((set, get) => ({
+export const useYouTubeReelsStore = create<YouTubeReelsState>()(
+	persist(
+		(set, get) => ({
 	phase: "idle",
 	videoUrl: "",
 	videoMeta: null,
@@ -280,4 +283,80 @@ export const useYouTubeReelsStore = create<YouTubeReelsState>()((set, get) => ({
 			set({ _pollTimer: null });
 		}
 	},
-}));
+}),
+		{
+			name: "opencut-youtube-reels-state",
+			partialize: (state) => ({
+				phase: state.phase,
+				videoUrl: state.videoUrl,
+				videoMeta: state.videoMeta,
+				ingestJobId: state.ingestJobId,
+				analyzeJobId: state.analyzeJobId,
+				generateJobId: state.generateJobId,
+				jobStatus: state.jobStatus,
+				jobProgress: state.jobProgress,
+				jobMessage: state.jobMessage,
+				jobError: state.jobError,
+				detectedClips: state.detectedClips,
+				selectedIndices: Array.from(state.selectedIndices),
+				generatedClips: state.generatedClips,
+				config: state.config,
+			}),
+			merge: (persistedState, currentState) => {
+				const persisted = (persistedState ?? {}) as Partial<
+					Omit<YouTubeReelsState, "selectedIndices"> & {
+						selectedIndices?: number[] | Set<number>;
+					}
+				>;
+				const rawIndices = persisted.selectedIndices;
+				const selectedIndices =
+					rawIndices instanceof Set
+						? rawIndices
+						: Array.isArray(rawIndices)
+							? new Set<number>(rawIndices)
+							: currentState.selectedIndices;
+				return {
+					...currentState,
+					...persisted,
+					selectedIndices,
+					_pollTimer: null,
+					_pollFailures: 0,
+				};
+			},
+			onRehydrateStorage: () => (state) => {
+				if (!state) return;
+				// Resume polling if a page refresh occurred mid-job
+				if (state.phase === "processing") {
+					if (state.analyzeJobId) {
+						state._startPolling(state.analyzeJobId, (result) => {
+							const clips = (result.clips ?? []) as ScoredClipData[];
+							const allIndices = new Set(clips.map((c: ScoredClipData) => c.index));
+							useYouTubeReelsStore.setState({
+								phase: "reviewing",
+								detectedClips: clips,
+								selectedIndices: allIndices,
+								jobMessage: `Found ${clips.length} clips`,
+							});
+						});
+					} else if (state.ingestJobId) {
+						state._startPolling(state.ingestJobId, () => {
+							useYouTubeReelsStore.setState({
+								phase: "configuring",
+								jobMessage: "Audio ready. Configure clip settings.",
+							});
+						});
+					}
+				} else if (state.phase === "exporting" && state.generateJobId) {
+					state._startPolling(state.generateJobId, (result) => {
+						const clips = (result.clips ?? []) as YouTubeReelsState["generatedClips"];
+						useYouTubeReelsStore.setState({
+							phase: "done",
+							generatedClips: clips,
+							jobMessage: `Generated ${clips.length} reels`,
+						});
+					});
+				}
+			},
+		},
+	),
+);

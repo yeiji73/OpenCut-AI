@@ -47,12 +47,33 @@ export const SERVICE_DOCKER_COMMANDS: Record<ServiceName, string> = {
 	image: "docker compose up -d image-service",
 };
 
+// ----- Timeout helper -----
+
+/**
+ * Fetch wrapper using AbortController instead of AbortSignal.timeout()
+ * to avoid unhandled Runtime TimeoutError reports in Next.js dev overlay
+ * and browser extensions that wrap window.fetch.
+ */
+async function fetchWithTimeout(
+	input: RequestInfo | URL,
+	timeoutMs: number,
+	init?: RequestInit,
+): Promise<Response> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		return await fetch(input, { ...init, signal: controller.signal });
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 // ----- Health check function -----
 
 export async function checkServiceHealth(baseUrl: string): Promise<ServiceHealth> {
 	try {
 		const url = baseUrl.endsWith("/health") ? baseUrl : `${baseUrl}/health`;
-		const resp = await fetch(url, { signal: AbortSignal.timeout(5000) });
+		const resp = await fetchWithTimeout(url, 8000);
 		if (!resp.ok) return { status: "error", detail: `HTTP ${resp.status}` };
 		const data = await resp.json();
 
@@ -96,12 +117,12 @@ export async function checkServiceHealth(baseUrl: string): Promise<ServiceHealth
 async function checkOllamaHealth(): Promise<ServiceHealth> {
 	try {
 		// Ollama root endpoint returns 200 when running
-		const resp = await fetch(SERVICE_URLS.ollama, { signal: AbortSignal.timeout(5000) });
+		const resp = await fetchWithTimeout(SERVICE_URLS.ollama, 5000);
 		if (!resp.ok) return { status: "error", detail: `HTTP ${resp.status}` };
 
 		// Also fetch models list
 		try {
-			const tagsResp = await fetch(`${SERVICE_URLS.ollama}/api/tags`, { signal: AbortSignal.timeout(5000) });
+			const tagsResp = await fetchWithTimeout(`${SERVICE_URLS.ollama}/api/tags`, 5000);
 			if (tagsResp.ok) {
 				const tagsData = await tagsResp.json();
 				return { status: "running", models: tagsData.models ?? [] };
@@ -122,12 +143,12 @@ async function checkOllamaHealth(): Promise<ServiceHealth> {
  * Fetch all service health from the AI backend's /services/health endpoint.
  * This avoids cross-origin issues since only the backend needs to be reachable.
  */
-async function checkAllViaBackend(): Promise<AllServicesHealth> {
+async function checkAllViaBackend(
+	previous?: AllServicesHealth,
+): Promise<AllServicesHealth> {
 	const backendUrl = SERVICE_URLS.backend;
 	try {
-		const resp = await fetch(`${backendUrl}/services/health`, {
-			signal: AbortSignal.timeout(10_000),
-		});
+		const resp = await fetchWithTimeout(`${backendUrl}/services/health`, 20_000);
 		if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 		const data = await resp.json();
 
@@ -143,16 +164,28 @@ async function checkAllViaBackend(): Promise<AllServicesHealth> {
 			tts: toHealth(data.tts),
 			image: toHealth(data.image),
 		};
-	} catch {
-		// Backend itself is not reachable — fall back to direct checks
-		const [backend, ollama, whisper, tts, image] = await Promise.all([
-			checkServiceHealth(SERVICE_URLS.backend),
-			checkOllamaHealth(),
-			checkServiceHealth(SERVICE_URLS.whisper),
-			checkServiceHealth(SERVICE_URLS.tts),
-			checkServiceHealth(SERVICE_URLS.image),
-		]);
-		return { backend, ollama, whisper, tts, image };
+	} catch (error) {
+		// If backend timed out while busy (e.g. during video/LLM work), keep the
+		// previous healthy snapshot instead of firing direct cross-origin fetches
+		// that trigger CORS/Failed-to-fetch errors in the browser.
+		if (
+			error instanceof Error &&
+			error.name === "AbortError" &&
+			previous?.backend.status === "running"
+		) {
+			return previous;
+		}
+
+		// Backend itself is not reachable — return stopped without hammering
+		// cross-origin microservices directly from the browser (which fails CORS
+		// on Ollama and produces noisy dev-overlay Runtime TypeErrors).
+		return {
+			backend: { status: "stopped", detail: "Not reachable" },
+			ollama: previous?.ollama ?? { status: "stopped", detail: "Not reachable" },
+			whisper: previous?.whisper ?? { status: "stopped", detail: "Not reachable" },
+			tts: previous?.tts ?? { status: "stopped", detail: "Not reachable" },
+			image: previous?.image ?? { status: "stopped", detail: "Not reachable" },
+		};
 	}
 }
 
@@ -170,11 +203,13 @@ export function useServiceHealth(pollEnabled = true) {
 	});
 	const [isChecking, setIsChecking] = useState(false);
 	const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+	const servicesRef = useRef<AllServicesHealth>(services);
+	servicesRef.current = services;
 
 	const checkAll = useCallback(async () => {
 		setIsChecking(true);
 		try {
-			const result = await checkAllViaBackend();
+			const result = await checkAllViaBackend(servicesRef.current);
 			setServices(result);
 		} finally {
 			setIsChecking(false);
@@ -205,9 +240,8 @@ export function useServiceHealth(pollEnabled = true) {
 
 		let resp: Response;
 		try {
-			resp = await fetch(loadUrl, {
+			resp = await fetchWithTimeout(loadUrl, 300_000, {
 				method: "POST",
-				signal: AbortSignal.timeout(300_000),
 			});
 		} catch (error) {
 			throw new Error(
@@ -269,9 +303,8 @@ export function useServiceHealth(pollEnabled = true) {
 	}> => {
 		const url = SERVICE_URLS[service];
 		try {
-			const resp = await fetch(`${url}/test`, {
+			const resp = await fetchWithTimeout(`${url}/test`, 60_000, {
 				method: "POST",
-				signal: AbortSignal.timeout(60_000),
 			});
 			if (!resp.ok) {
 				let detail = "";

@@ -54,25 +54,65 @@ export function useVideoBgRemoval() {
 		}
 	}, []);
 
-	/** Find the first selected video element with a backing file. Returns the
-	 * file + the element's timeline placement so we can position the result. */
+	/** Find the target video element with a backing file (selected clip first,
+	 * then clip under playhead, then first video clip). */
 	const resolveSourceClip = useCallback(() => {
 		const tracks = editor.timeline.getTracks();
+		const assets = editor.media.getAssets();
+		const selected = editor.selection.getSelectedElements();
+
+		const toSource = (
+			track: (typeof tracks)[number],
+			el: (typeof tracks)[number]["elements"][number],
+		) => {
+			const mediaId = (el as { mediaId?: string }).mediaId;
+			if (!mediaId) return null;
+			const asset = assets.find((a) => a.id === mediaId);
+			if (!asset?.file) return null;
+			const assetDuration =
+				typeof asset.duration === "number" &&
+				Number.isFinite(asset.duration) &&
+				asset.duration > 0
+					? asset.duration
+					: el.duration;
+			return {
+				file: asset.file,
+				element: el,
+				track,
+				startTime: el.startTime,
+				duration: el.duration,
+				assetDuration,
+			};
+		};
+
+		// 1. Prefer currently selected video clip
+		for (const sel of selected) {
+			const track = tracks.find((t) => t.id === sel.trackId && t.type === "video");
+			const el = track?.elements.find((e) => e.id === sel.elementId);
+			if (track && el) {
+				const found = toSource(track, el);
+				if (found) return found;
+			}
+		}
+
+		// 2. Prefer video clip under playhead ([start, end))
+		const playheadTime = editor.playback.getCurrentTime();
 		for (const track of tracks) {
 			if (track.type !== "video") continue;
 			for (const el of track.elements) {
-				const mediaId = (el as { mediaId?: string }).mediaId;
-				if (!mediaId) continue;
-				const asset = editor.media.getAssets().find((a) => a.id === mediaId);
-				if (asset?.file) {
-					return {
-						file: asset.file,
-						element: el,
-						track,
-						startTime: el.startTime,
-						duration: el.duration,
-					};
+				if (playheadTime >= el.startTime && playheadTime < el.startTime + el.duration) {
+					const found = toSource(track, el);
+					if (found) return found;
 				}
+			}
+		}
+
+		// 3. Fall back to first video clip on the timeline
+		for (const track of tracks) {
+			if (track.type !== "video") continue;
+			for (const el of track.elements) {
+				const found = toSource(track, el);
+				if (found) return found;
 			}
 		}
 		return null;
@@ -195,13 +235,14 @@ export function useVideoBgRemoval() {
 			const maxDuration = options.maxDuration ?? 120;
 			const nonDestructive = options.nonDestructive ?? true;
 
-			// Honest up-front estimate: ~1s per frame on CPU.
-			const estFrames = Math.ceil(Math.min(source.duration, maxDuration) * fps);
+			// Honest up-front estimate based on the actual file duration sent to rembg.
+			const effectiveDuration = Math.min(source.assetDuration, maxDuration);
+			const estFrames = Math.max(1, Math.ceil(effectiveDuration * fps));
 			const estSeconds = estFrames; // ~1s/frame
 			if (
 				!window.confirm(
-					`Remove background from this clip?\n\n` +
-						`Estimated frames: ${estFrames} (${source.duration.toFixed(1)}s × ${fps} fps)\n` +
+					`Remove background from "${source.file.name}"?\n\n` +
+						`Estimated frames: ${estFrames} (${effectiveDuration.toFixed(1)}s × ${fps} fps)\n` +
 						`Estimated time: ~${Math.round(estSeconds)}s on CPU ` +
 						`(faster on GPU). This runs per-frame with rembg.`,
 				)

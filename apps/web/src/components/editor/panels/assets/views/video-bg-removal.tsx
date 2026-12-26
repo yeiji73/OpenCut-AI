@@ -115,7 +115,7 @@ export function VideoBgRemovalPanel() {
 					className="size-3 accent-primary"
 				/>
 				<span className="text-[10px] text-muted-foreground">
-					Non-destructive (add new clip above source)
+					Keep original video (add transparent clip above)
 				</span>
 			</label>
 

@@ -283,17 +283,60 @@ class YouTubeService:
         have captions — saving significant processing time and compute.
         """
         job_dir = self._job_dir(job_id)
-        sub_lang = language or "en"
+        lang_candidates = [language] if language else ["ja", "en"]
 
-        # Try manual subs first, then auto-generated
-        for sub_flag in ["--write-subs", "--write-auto-subs"]:
+        # Try manual subs first, then auto-generated across candidate languages
+        for sub_lang in lang_candidates:
+            for sub_flag in ["--write-subs", "--write-auto-subs"]:
+                with yt_dlp_cookie_args() as cookie_args:
+                    cmd = [
+                        "yt-dlp",
+                        *cookie_args,
+                        sub_flag,
+                        "--sub-lang", sub_lang,
+                        "--sub-format", "json3",
+                        "--skip-download",
+                        "--no-playlist",
+                        "--no-warnings",
+                        "-o", os.path.join(job_dir, "subs.%(ext)s"),
+                        url,
+                    ]
+
+                    proc = await asyncio.create_subprocess_exec(
+                        *cmd,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    await proc.communicate()
+
+                # Look for the downloaded subtitle file
+                sub_path = None
+                for f in os.listdir(job_dir):
+                    if f.endswith(".json3") or (f.startswith("subs") and f.endswith(".json")):
+                        sub_path = os.path.join(job_dir, f)
+                        break
+
+                if sub_path and os.path.exists(sub_path):
+                    segments = self._parse_json3_captions(sub_path, sub_lang)
+                    if segments:
+                        logger.info(
+                            "Downloaded YouTube captions for job %s: %d segments (%s subs, lang=%s)",
+                            job_id, len(segments), "manual" if sub_flag == "--write-subs" else "auto", sub_lang,
+                        )
+                        return segments
+
+                    # Clean up failed parse
+                    os.remove(sub_path)
+
+        # Also try .vtt format as fallback
+        for sub_lang in lang_candidates:
             with yt_dlp_cookie_args() as cookie_args:
                 cmd = [
                     "yt-dlp",
                     *cookie_args,
-                    sub_flag,
+                    "--write-auto-subs",
                     "--sub-lang", sub_lang,
-                    "--sub-format", "json3",
+                    "--sub-format", "vtt",
                     "--skip-download",
                     "--no-playlist",
                     "--no-warnings",
@@ -308,57 +351,17 @@ class YouTubeService:
                 )
                 await proc.communicate()
 
-            # Look for the downloaded subtitle file
-            sub_path = None
             for f in os.listdir(job_dir):
-                if f.endswith(".json3") or (f.startswith("subs") and f.endswith(".json")):
+                if f.endswith(".vtt"):
                     sub_path = os.path.join(job_dir, f)
-                    break
-
-            if sub_path and os.path.exists(sub_path):
-                segments = self._parse_json3_captions(sub_path, sub_lang)
-                if segments:
-                    logger.info(
-                        "Downloaded YouTube captions for job %s: %d segments (%s subs)",
-                        job_id, len(segments), "manual" if sub_flag == "--write-subs" else "auto",
-                    )
-                    return segments
-
-                # Clean up failed parse
-                os.remove(sub_path)
-
-        # Also try .vtt format as fallback
-        with yt_dlp_cookie_args() as cookie_args:
-            cmd = [
-                "yt-dlp",
-                *cookie_args,
-                "--write-auto-subs",
-                "--sub-lang", sub_lang,
-                "--sub-format", "vtt",
-                "--skip-download",
-                "--no-playlist",
-                "--no-warnings",
-                "-o", os.path.join(job_dir, "subs.%(ext)s"),
-                url,
-            ]
-
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await proc.communicate()
-
-        for f in os.listdir(job_dir):
-            if f.endswith(".vtt"):
-                sub_path = os.path.join(job_dir, f)
-                segments = self._parse_vtt_captions(sub_path)
-                if segments:
-                    logger.info(
-                        "Downloaded YouTube captions (VTT) for job %s: %d segments",
-                        job_id, len(segments),
-                    )
-                    return segments
+                    segments = self._parse_vtt_captions(sub_path)
+                    if segments:
+                        logger.info(
+                            "Downloaded YouTube captions (VTT) for job %s: %d segments (lang=%s)",
+                            job_id, len(segments), sub_lang,
+                        )
+                        return segments
+                    os.remove(sub_path)
 
         logger.info("No YouTube captions available for job %s, will fall back to Whisper", job_id)
         return None
@@ -561,6 +564,60 @@ class YouTubeService:
         size_mb = os.path.getsize(output_path) / (1024 * 1024)
         logger.info("Full video downloaded: %s (%.1f MB)", output_path, size_mb)
         return output_path
+
+    async def detect_slide_changes(
+        self,
+        video_path: str,
+        threshold: float = 0.18,
+        min_interval: float = 4.0,
+    ) -> list[float]:
+        """Detect visual scene/slide transitions in a video using FFmpeg.
+
+        Samples at 1 fps so even 10-30 minute videos finish in a few seconds.
+        Consecutive transitions closer than min_interval (e.g. fade animations)
+        are collapsed to the first transition timestamp.
+        """
+        if not video_path or not os.path.exists(video_path):
+            return []
+
+        cmd = [
+            "ffmpeg",
+            "-i", video_path,
+            "-vf", f"fps=1,select='gt(scene,{threshold})',showinfo",
+            "-vsync", "vfr",
+            "-f", "null",
+            "-",
+        ]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await proc.communicate()
+        except Exception as exc:
+            logger.warning("Slide change detection failed: %s", exc)
+            return []
+
+        pts_pattern = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
+        raw_times: list[float] = []
+        for line in stderr.decode(errors="ignore").splitlines():
+            if "showinfo" not in line:
+                continue
+            match = pts_pattern.search(line)
+            if match:
+                t = float(match.group(1))
+                if t >= min_interval:
+                    raw_times.append(round(t, 2))
+
+        # Collapse transitions within min_interval seconds (e.g. crossfades)
+        merged: list[float] = []
+        for t in sorted(raw_times):
+            if not merged or (t - merged[-1]) >= min_interval:
+                merged.append(t)
+
+        logger.info("Detected %d slide/scene transitions in %s", len(merged), video_path)
+        return merged
 
     async def cut_clip(
         self, full_video_path: str, job_id: str, clip_index: int, start: float, end: float

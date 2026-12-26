@@ -6,6 +6,10 @@ import { toast } from "sonner";
 import { PanelView } from "@/components/editor/panels/assets/views/base-view";
 import { MediaDragOverlay } from "@/components/editor/panels/assets/drag-overlay";
 import { DraggableItem } from "@/components/editor/panels/assets/draggable-item";
+import {
+	MediaSelectionBox,
+	MediaSelectionToolbar,
+} from "@/components/editor/panels/assets/media-selection-toolbar";
 import { Button } from "@/components/ui/button";
 import {
 	ContextMenu,
@@ -28,9 +32,14 @@ import {
 import { TIMELINE_CONSTANTS } from "@/constants/timeline-constants";
 import { useEditor } from "@/hooks/use-editor";
 import { useFileUpload } from "@/hooks/use-file-upload";
+import { useMediaSelection } from "@/hooks/use-media-selection";
 import { useRevealItem } from "@/hooks/use-reveal-item";
 import { processMediaAssets } from "@/lib/media/processing";
-import { buildElementFromMedia } from "@/lib/timeline/element-utils";
+import {
+	buildElementFromMedia,
+	wouldElementOverlap,
+} from "@/lib/timeline/element-utils";
+import { canElementGoOnTrack, getMainTrack } from "@/lib/timeline/track-utils";
 import {
 	type MediaSortKey,
 	type MediaSortOrder,
@@ -164,14 +173,18 @@ export function MediaView() {
 
 		const sorted = [...filtered];
 		sorted.sort((a, b) => {
+			if (mediaSortBy === "name") {
+				const cmp = a.name.localeCompare(b.name, undefined, {
+					numeric: true,
+					sensitivity: "base",
+				});
+				return mediaSortOrder === "asc" ? cmp : -cmp;
+			}
+
 			let valueA: string | number;
 			let valueB: string | number;
 
 			switch (mediaSortBy) {
-				case "name":
-					valueA = a.name.toLowerCase();
-					valueB = b.name.toLowerCase();
-					break;
 				case "type":
 					valueA = a.type;
 					valueB = b.type;
@@ -196,9 +209,52 @@ export function MediaView() {
 		return sorted;
 	}, [nonEphemeralMedia, mediaTypeFilter, mediaSortBy, mediaSortOrder]);
 
+	const {
+		selectedIds,
+		selectedItems,
+		selectionRect,
+		registerItemElement,
+		handleItemClick,
+		handleContainerMouseDown,
+		selectAll,
+		clearSelection,
+	} = useMediaSelection({ items: filteredMediaItems });
+
+	const handleAddSelectedToTimeline = () => {
+		if (selectedItems.length === 0) return;
+		for (const asset of selectedItems) {
+			insertMediaAssetToTimeline({
+				editor,
+				asset,
+				requestedStartTime: editor.playback.getCurrentTime(),
+				silent: true,
+			});
+		}
+		toast.success(
+			`Added ${selectedItems.length} clip${selectedItems.length > 1 ? "s" : ""} to timeline`,
+		);
+		clearSelection();
+	};
+
+	const handleDeleteSelected = async () => {
+		if (!activeProject || selectedItems.length === 0) return;
+		const targets = [...selectedItems];
+		clearSelection();
+		for (const asset of targets) {
+			await editor.media.removeMediaAsset({
+				projectId: activeProject.metadata.id,
+				id: asset.id,
+			});
+		}
+		toast.success(
+			`Deleted ${targets.length} item${targets.length > 1 ? "s" : ""}`,
+		);
+	};
+
 	return (
 		<>
 			<input {...fileInputProps} />
+			<MediaSelectionBox rect={selectionRect} />
 
 			<PanelView
 				title="Assets"
@@ -213,7 +269,8 @@ export function MediaView() {
 						onImport={openFilePicker}
 					/>
 				}
-				className={cn(isDragOver && "bg-accent/30")}
+				className={cn("select-none", isDragOver && "bg-accent/30")}
+				onMouseDown={handleContainerMouseDown}
 				{...dragProps}
 			>
 				{/* Type filter tabs */}
@@ -222,6 +279,19 @@ export function MediaView() {
 						filter={mediaTypeFilter}
 						onFilterChange={setMediaTypeFilter}
 						counts={typeCounts}
+					/>
+				)}
+
+				{!isDragOver && (
+					<MediaSelectionToolbar
+						selectedCount={selectedIds.size}
+						totalCount={filteredMediaItems.length}
+						onAddSelectedToTimeline={handleAddSelectedToTimeline}
+						onDeleteSelected={() => {
+							handleDeleteSelected().catch(() => {});
+						}}
+						onSelectAll={selectAll}
+						onClearSelection={clearSelection}
 					/>
 				)}
 
@@ -238,12 +308,83 @@ export function MediaView() {
 						mode={mediaViewMode}
 						onRemove={handleRemove}
 						highlightedId={highlightedId}
-						registerElement={registerElement}
+						selectedIds={selectedIds}
+						onItemClick={handleItemClick}
+						registerElement={(id, element) => {
+							registerElement(id, element);
+							registerItemElement(id, element);
+						}}
 					/>
 				)}
 			</PanelView>
 		</>
 	);
+}
+
+function insertMediaAssetToTimeline({
+	editor,
+	asset,
+	requestedStartTime,
+	silent = false,
+}: {
+	editor: ReturnType<typeof useEditor>;
+	asset: MediaAsset;
+	requestedStartTime: number;
+	silent?: boolean;
+}) {
+	const duration =
+		typeof asset.duration === "number" &&
+		Number.isFinite(asset.duration) &&
+		asset.duration > 0
+			? asset.duration
+			: TIMELINE_CONSTANTS.DEFAULT_ELEMENT_DURATION;
+
+	const tracks = editor.timeline.getTracks();
+	const elementType = asset.type;
+	const targetTrack =
+		(elementType !== "audio" ? getMainTrack({ tracks }) : null) ??
+		tracks.find((track) =>
+			canElementGoOnTrack({ elementType, trackType: track.type }),
+		) ??
+		null;
+
+	let startTime = requestedStartTime;
+	let placement:
+		| { mode: "explicit"; trackId: string }
+		| { mode: "auto" } = { mode: "auto" };
+
+	if (targetTrack) {
+		const overlaps = wouldElementOverlap({
+			elements: targetTrack.elements,
+			startTime: requestedStartTime,
+			endTime: requestedStartTime + duration,
+		});
+		if (overlaps) {
+			// Append sequentially to the end of the target track instead of stacking new tracks above it
+			const trackEnd = targetTrack.elements.reduce(
+				(maxEnd, el) => Math.max(maxEnd, el.startTime + el.duration),
+				0,
+			);
+			startTime = trackEnd;
+		}
+		placement = { mode: "explicit", trackId: targetTrack.id };
+	}
+
+	const element = buildElementFromMedia({
+		mediaId: asset.id,
+		mediaType: asset.type,
+		name: asset.name,
+		duration,
+		startTime,
+	});
+	editor.timeline.insertElement({
+		element,
+		placement,
+	});
+	editor.playback.seek({ time: startTime });
+	if (!silent) {
+		toast.success(`Added "${asset.name}" to timeline`);
+	}
 }
 
 function MediaAssetDraggable({
@@ -268,18 +409,10 @@ function MediaAssetDraggable({
 		asset: MediaAsset;
 		startTime: number;
 	}) => {
-		const duration =
-			asset.duration ?? TIMELINE_CONSTANTS.DEFAULT_ELEMENT_DURATION;
-		const element = buildElementFromMedia({
-			mediaId: asset.id,
-			mediaType: asset.type,
-			name: asset.name,
-			duration,
-			startTime,
-		});
-		editor.timeline.insertElement({
-			element,
-			placement: { mode: "auto" },
+		insertMediaAssetToTimeline({
+			editor,
+			asset,
+			requestedStartTime: startTime,
 		});
 	};
 
@@ -310,11 +443,13 @@ function MediaAssetDraggable({
 function MediaItemWithContextMenu({
 	item,
 	children,
+	onAddToTimeline,
 	onRemove,
 	onSetLabel,
 }: {
 	item: MediaAsset;
 	children: React.ReactNode;
+	onAddToTimeline: (asset: MediaAsset) => void;
 	onRemove: ({ event, id }: { event: React.MouseEvent; id: string }) => void;
 	onSetLabel: (id: string) => void;
 }) {
@@ -324,6 +459,9 @@ function MediaItemWithContextMenu({
 		<ContextMenu>
 			<ContextMenuTrigger>{children}</ContextMenuTrigger>
 			<ContextMenuContent>
+				<ContextMenuItem onClick={() => onAddToTimeline(item)}>
+					Add to timeline
+				</ContextMenuItem>
 				<ContextMenuItem onClick={() => onSetLabel(item.id)}>
 					{item.label ? "Edit label" : "Add label"}
 				</ContextMenuItem>
@@ -354,12 +492,16 @@ function MediaItemList({
 	mode,
 	onRemove,
 	highlightedId,
+	selectedIds,
+	onItemClick,
 	registerElement,
 }: {
 	items: MediaAsset[];
 	mode: MediaViewMode;
 	onRemove: ({ event, id }: { event: React.MouseEvent; id: string }) => void;
 	highlightedId: string | null;
+	selectedIds: Set<string>;
+	onItemClick: (id: string, event: React.MouseEvent) => void;
 	registerElement: (id: string, element: HTMLElement | null) => void;
 }) {
 	const editor = useEditor();
@@ -395,6 +537,14 @@ function MediaItemList({
 		}
 	};
 
+	const handleAddAssetToTimeline = (asset: MediaAsset) => {
+		insertMediaAssetToTimeline({
+			editor,
+			asset,
+			requestedStartTime: editor.playback.getCurrentTime(),
+		});
+	};
+
 	return (
 		<div
 			className={cn(isGrid ? "grid gap-2" : "flex flex-col gap-1")}
@@ -402,41 +552,50 @@ function MediaItemList({
 				isGrid ? { gridTemplateColumns: "repeat(auto-fill, 160px)" } : undefined
 			}
 		>
-			{items.map((item) => (
-				<div key={item.id} ref={(element) => registerElement(item.id, element)}>
-					<MediaItemWithContextMenu
-						item={item}
-						onRemove={onRemove}
-						onSetLabel={handleStartLabelEdit}
+			{items.map((item) => {
+				const isSelected = selectedIds.has(item.id);
+				return (
+					<div
+						key={item.id}
+						data-media-item-id={item.id}
+						ref={(element) => registerElement(item.id, element)}
+						onClick={(event) => onItemClick(item.id, event)}
 					>
-						<div className={isGrid ? "flex flex-col" : "flex items-center"}>
-							<MediaAssetDraggable
-								item={item}
-								preview={
-									<MediaPreview
-										item={item}
-										variant={isGrid ? "grid" : "compact"}
-									/>
-								}
-								variant={isGrid ? "card" : "compact"}
-								isRounded={isGrid ? false : undefined}
-								isHighlighted={highlightedId === item.id}
-							/>
-							{/* Label display / edit */}
-							<MediaLabelRow
-								item={item}
-								isEditing={editingLabelId === item.id}
-								draft={labelDraft}
-								onDraftChange={setLabelDraft}
-								onStartEdit={() => handleStartLabelEdit(item.id)}
-								onSave={handleSaveLabel}
-								onKeyDown={handleLabelKeyDown}
-								compact={!isGrid}
-							/>
-						</div>
-					</MediaItemWithContextMenu>
-				</div>
-			))}
+						<MediaItemWithContextMenu
+							item={item}
+							onAddToTimeline={handleAddAssetToTimeline}
+							onRemove={onRemove}
+							onSetLabel={handleStartLabelEdit}
+						>
+							<div className={isGrid ? "flex flex-col" : "flex items-center"}>
+								<MediaAssetDraggable
+									item={item}
+									preview={
+										<MediaPreview
+											item={item}
+											variant={isGrid ? "grid" : "compact"}
+										/>
+									}
+									variant={isGrid ? "card" : "compact"}
+									isRounded={isGrid ? false : undefined}
+									isHighlighted={highlightedId === item.id || isSelected}
+								/>
+								{/* Label display / edit */}
+								<MediaLabelRow
+									item={item}
+									isEditing={editingLabelId === item.id}
+									draft={labelDraft}
+									onDraftChange={setLabelDraft}
+									onStartEdit={() => handleStartLabelEdit(item.id)}
+									onSave={handleSaveLabel}
+									onKeyDown={handleLabelKeyDown}
+									compact={!isGrid}
+								/>
+							</div>
+						</MediaItemWithContextMenu>
+					</div>
+				);
+			})}
 		</div>
 	);
 }

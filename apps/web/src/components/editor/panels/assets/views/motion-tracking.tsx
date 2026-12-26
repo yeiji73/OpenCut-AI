@@ -6,10 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { CursorMove01Icon } from "@hugeicons/core-free-icons";
+import { useEditor } from "@/hooks/use-editor";
 import { useMotionTracking } from "@/hooks/use-motion-tracking";
 import type { TrackingRegion } from "@/lib/motion-tracking/tracking-types";
+import { toast } from "sonner";
 
 export function MotionTrackingPanel({ className }: { className?: string }) {
+	const editor = useEditor();
 	const { status, progress, track, error, startTracking, applyTrack, reset } =
 		useMotionTracking();
 	const [regionX, setRegionX] = useState(25);
@@ -19,22 +22,40 @@ export function MotionTrackingPanel({ className }: { className?: string }) {
 	const [searchRadius, setSearchRadius] = useState(64);
 
 	const handleStart = useCallback(async () => {
-		const editorTracks = [] as Array<{ id: string; elements: Array<{ id: string; type: string; mediaId?: string }> }>;
+		const editorTracks = editor.timeline.getTracks();
+		const selected = editor.selection.getSelectedElements();
 		let videoElementId: string | null = null;
 		let videoTrackId: string | null = null;
 
-		for (const t of editorTracks) {
-			for (const el of t.elements) {
-				if (el.type === "video" && el.mediaId) {
-					videoElementId = el.id;
-					videoTrackId = t.id;
-					break;
-				}
+		// Prefer currently selected video clip if any
+		for (const sel of selected) {
+			const trackObj = editorTracks.find((t) => t.id === sel.trackId);
+			const el = trackObj?.elements.find((e) => e.id === sel.elementId);
+			if (trackObj && el && el.type === "video" && "mediaId" in el && el.mediaId) {
+				videoElementId = el.id;
+				videoTrackId = trackObj.id;
+				break;
 			}
-			if (videoElementId) break;
 		}
 
-		if (!videoElementId || !videoTrackId) return;
+		// Fall back to the first video clip on the timeline
+		if (!videoElementId || !videoTrackId) {
+			for (const t of editorTracks) {
+				for (const el of t.elements) {
+					if (el.type === "video" && "mediaId" in el && el.mediaId) {
+						videoElementId = el.id;
+						videoTrackId = t.id;
+						break;
+					}
+				}
+				if (videoElementId) break;
+			}
+		}
+
+		if (!videoElementId || !videoTrackId) {
+			toast.error("No video clip found on the timeline. Add a video clip first.");
+			return;
+		}
 
 		const region: TrackingRegion = {
 			x: regionX,
@@ -47,7 +68,7 @@ export function MotionTrackingPanel({ className }: { className?: string }) {
 			sampleInterval,
 			searchRadius,
 		});
-	}, [startTracking, regionX, regionY, regionSize, sampleInterval, searchRadius]);
+	}, [editor, startTracking, regionX, regionY, regionSize, sampleInterval, searchRadius]);
 
 	const isBusy = status === "extracting" || status === "tracking" || status === "applying";
 

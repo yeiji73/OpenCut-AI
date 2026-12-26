@@ -295,6 +295,10 @@ def _check_rembg_available() -> bool:
 
 app = FastAPI(title="OpenCutAI Image Service", version="1.0.0")
 
+from fastapi.staticfiles import StaticFiles
+
+app.mount("/generated", StaticFiles(directory=GENERATED_DIR), name="generated")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -448,14 +452,33 @@ ALLOWED_VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv"}
 _bg_jobs: dict[str, dict] = {}
 
 
-def _rembg_one(input_path: str, output_path: str) -> None:
+_rembg_session = None
+_rembg_session_lock = None
+
+
+def _get_rembg_session():
+    """Lazily initialize and reuse a single rembg ONNX session across frames."""
+    global _rembg_session, _rembg_session_lock
+    import threading
+
+    if _rembg_session_lock is None:
+        _rembg_session_lock = threading.Lock()
+    with _rembg_session_lock:
+        if _rembg_session is None:
+            from rembg import new_session
+
+            _rembg_session = new_session("u2net")
+    return _rembg_session
+
+
+def _rembg_one(input_path: str, output_path: str, session=None) -> None:
     """Run rembg on a single PNG frame (synchronous — call in a thread)."""
     from rembg import remove
     from PIL import Image
 
-    img = Image.open(input_path)
-    out = remove(img)
-    out.save(output_path, "PNG")
+    with Image.open(input_path) as img:
+        out = remove(img, session=session) if session is not None else remove(img)
+        out.save(output_path, "PNG")
 
 
 def _run_ffmpeg(cmd: list[str]) -> None:
@@ -464,13 +487,13 @@ def _run_ffmpeg(cmd: list[str]) -> None:
         raise RuntimeError(f"ffmpeg failed: {proc.stderr.decode()[:400]}")
 
 
-async def _remove_bg_video_pipeline(
+def _remove_bg_video_pipeline_sync(
     job_id: str,
     video_path: str,
     fps: float,
     max_duration: float,
 ) -> None:
-    """Background coroutine: frames → rembg → reassemble as alpha WebM."""
+    """Synchronous worker (run via asyncio.to_thread): frames → rembg → alpha WebM."""
     job = _bg_jobs[job_id]
     try:
         if not _check_rembg_available():
@@ -517,19 +540,25 @@ async def _remove_bg_video_pipeline(
                 frame_glob,
             ])
 
-            # 2. rembg each frame (thread pool to overlap I/O + model).
-            job.update({"message": "Removing backgrounds…"})
-            from concurrent.futures import ThreadPoolExecutor
-
+            # 2. Load shared rembg session once, then process frames safely.
             frames = sorted(Path(work).glob("f_*.png"))
-            job.update({"total_frames": len(frames)})
+            job.update({
+                "total_frames": len(frames),
+                "progress": 0.06,
+                "message": "Loading rembg model…",
+            })
+            session = _get_rembg_session()
+
+            job.update({"progress": 0.1, "message": f"Removing backgrounds (0/{len(frames)})…"})
+            from concurrent.futures import ThreadPoolExecutor
 
             def _process(idx_path: tuple[int, str]) -> None:
                 i, src = idx_path
                 dst = os.path.join(work, f"r_{i:06d}.png")
-                _rembg_one(src, dst)
+                _rembg_one(src, dst, session=session)
 
-            max_workers = max(1, (os.cpu_count() or 2) // 2)
+            # Cap workers to avoid CPU/RAM thrashing when ONNX runs multithreaded
+            max_workers = min(2, max(1, (os.cpu_count() or 2) // 4))
             done = 0
             with ThreadPoolExecutor(max_workers=max_workers) as pool:
                 for _ in pool.map(_process, enumerate(str(p) for p in frames)):
@@ -541,16 +570,17 @@ async def _remove_bg_video_pipeline(
                             "message": f"Processed {done}/{len(frames)} frames…",
                         })
 
-            # 3. Reassemble into a transparent WebM (VP8 + alpha).
+            # 3. Reassemble into a transparent WebM (VP9 + alpha, fast realtime preset).
             job.update({"progress": 0.92, "message": "Encoding transparent video…"})
             out_name = f"vbg_{job_id}.webm"
             out_path = os.path.join(GENERATED_DIR, out_name)
-            # Concat the rembg'd frames. VP8 supports alpha via pix_fmt yuva420p.
             _run_ffmpeg([
                 "ffmpeg", "-y",
                 "-framerate", f"{fps}",
                 "-i", os.path.join(work, "r_%06d.png"),
                 "-c:v", "libvpx-vp9" if shutil.which("ffmpeg") else "libvpx",
+                "-deadline", "realtime",
+                "-cpu-used", "6",
                 "-pix_fmt", "yuva420p",
                 "-b:v", "1M",
                 "-auto-alt-ref", "0",  # required for alpha to encode
@@ -581,6 +611,22 @@ async def _remove_bg_video_pipeline(
                 os.remove(video_path)
         except OSError:
             pass
+
+
+async def _remove_bg_video_pipeline(
+    job_id: str,
+    video_path: str,
+    fps: float,
+    max_duration: float,
+) -> None:
+    """Offload blocking FFmpeg + rembg work off the FastAPI event loop so polling stays responsive."""
+    await asyncio.to_thread(
+        _remove_bg_video_pipeline_sync,
+        job_id,
+        video_path,
+        fps,
+        max_duration,
+    )
 
 
 @app.post("/remove-bg-video")

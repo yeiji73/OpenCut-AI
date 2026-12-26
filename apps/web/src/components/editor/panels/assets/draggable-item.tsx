@@ -58,9 +58,16 @@ export function DraggableItem({
 		onAddToTimeline?.({ currentTime: editor.playback.getCurrentTime() });
 	};
 
-	const emptyImg = new window.Image();
-	emptyImg.src =
-		"data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=";
+	const emptyImgRef = useRef<HTMLImageElement | null>(null);
+	const getEmptyDragImage = () => {
+		if (!emptyImgRef.current && typeof window !== "undefined") {
+			const img = new window.Image();
+			img.src =
+				"data:image/gif;base64,R0lGODlhAQABAIAAAAUEBAAAACwAAAAAAQABAAACAkQBADs=";
+			emptyImgRef.current = img;
+		}
+		return emptyImgRef.current;
+	};
 
 	useEffect(() => {
 		if (!isDragging) return;
@@ -77,7 +84,10 @@ export function DraggableItem({
 	}, [isDragging]);
 
 	const handleDragStart = (e: React.DragEvent) => {
-		e.dataTransfer.setDragImage(emptyImg, 0, 0);
+		const emptyImg = getEmptyDragImage();
+		if (emptyImg) {
+			e.dataTransfer.setDragImage(emptyImg, 0, 0);
+		}
 
 		setDragData({ dataTransfer: e.dataTransfer, dragData });
 		e.dataTransfer.effectAllowed = "copy";
@@ -107,25 +117,28 @@ export function DraggableItem({
 							isHighlighted && highlightClassName,
 						)}
 					>
-						<AspectRatio
-							ratio={aspectRatio}
-							className={cn(
-								"bg-accent relative overflow-hidden",
-								isRounded && "rounded-sm",
-								isDraggable && "[&::-webkit-drag-ghost]:opacity-0",
-							)}
-							draggable={isDraggable}
-							onDragStart={isDraggable ? handleDragStart : undefined}
-							onDragEnd={isDraggable ? handleDragEnd : undefined}
-						>
-							{preview}
-							{!isDragging && (
+						<div className="relative">
+							<AspectRatio
+								ratio={aspectRatio}
+								className={cn(
+									"bg-accent relative overflow-hidden",
+									isRounded && "rounded-sm",
+									isDraggable && "[&::-webkit-drag-ghost]:opacity-0",
+								)}
+								draggable={isDraggable}
+								onDragStart={isDraggable ? handleDragStart : undefined}
+								onDragEnd={isDraggable ? handleDragEnd : undefined}
+							>
+								{preview}
+							</AspectRatio>
+							{!isDragging && onAddToTimeline && (
 								<PlusButton
-									className="opacity-0 group-hover:opacity-100"
+									className="top-1.5 right-1.5 bottom-auto z-20 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
 									onClick={handleAddToTimeline}
+									tooltipText="Add to timeline"
 								/>
 							)}
-						</AspectRatio>
+						</div>
 						{shouldShowLabel && (
 							<span
 								className="text-muted-foreground w-full truncate text-left text-[0.7rem]"
@@ -152,7 +165,7 @@ export function DraggableItem({
 					<button
 						type="button"
 						className={cn(
-							"flex h-8 w-full cursor-default items-center gap-3 px-1",
+							"flex h-8 w-full cursor-default items-center gap-3 px-1 pr-8",
 							isDraggable && "[&::-webkit-drag-ghost]:opacity-0",
 							className,
 						)}
@@ -167,6 +180,13 @@ export function DraggableItem({
 							{name}
 						</span>
 					</button>
+					{!isDragging && onAddToTimeline && (
+						<PlusButton
+							className="top-1/2 right-1 bottom-auto z-20 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+							onClick={handleAddToTimeline}
+							tooltipText="Add to timeline"
+						/>
+					)}
 				</div>
 			)}
 
@@ -216,10 +236,21 @@ function PlusButton({
 	const button = (
 		<Button
 			size="icon"
+			draggable={false}
 			className={cn(
-				"bg-background hover:bg-background text-foreground absolute right-2 bottom-2 size-5",
+				"bg-background/95 hover:bg-primary hover:text-primary-foreground text-foreground absolute right-2 bottom-2 size-6 shadow-sm transition-colors",
 				className,
 			)}
+			onMouseDown={(e) => {
+				e.stopPropagation();
+			}}
+			onPointerDown={(e) => {
+				e.stopPropagation();
+			}}
+			onDragStart={(e) => {
+				e.preventDefault();
+				e.stopPropagation();
+			}}
 			onClick={(e) => {
 				e.preventDefault();
 				e.stopPropagation();

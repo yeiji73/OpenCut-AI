@@ -146,12 +146,10 @@ export class ProjectManager {
 			this.active = project;
 			this.notify();
 
-			if (project.scenes && project.scenes.length > 0) {
-				this.editor.scenes.initializeScenes({
-					scenes: project.scenes,
-					currentSceneId: project.currentSceneId,
-				});
-			}
+			this.editor.scenes.initializeScenes({
+				scenes: project.scenes ?? [],
+				currentSceneId: project.currentSceneId,
+			});
 
 			await this.editor.media.loadProjectMedia({ projectId: id });
 

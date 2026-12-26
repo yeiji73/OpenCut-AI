@@ -48,6 +48,16 @@ export class InsertElementCommand extends Command {
 
 	execute(): void {
 		const editor = EditorCore.getInstance();
+		if (!editor.scenes.getActiveSceneOrNull()) {
+			const activeProject = editor.project.getActive();
+			if (activeProject) {
+				editor.scenes.initializeScenes({
+					scenes: activeProject.scenes ?? [],
+					currentSceneId: activeProject.currentSceneId,
+				});
+			}
+		}
+
 		this.savedState = editor.timeline.getTracks();
 
 		if (!this.savedState) {
@@ -134,13 +144,19 @@ export class InsertElementCommand extends Command {
 	}: {
 		element: CreateTimelineElement;
 	}): TimelineElement {
+		const duration =
+			typeof element.duration === "number" &&
+			Number.isFinite(element.duration) &&
+			element.duration > 0
+				? element.duration
+				: TIMELINE_CONSTANTS.DEFAULT_ELEMENT_DURATION;
 		return {
 			...element,
 			id: this.elementId,
 			startTime: element.startTime,
 			trimStart: element.trimStart ?? 0,
 			trimEnd: element.trimEnd ?? 0,
-			duration: element.duration ?? TIMELINE_CONSTANTS.DEFAULT_ELEMENT_DURATION,
+			duration,
 		} as TimelineElement;
 	}
 

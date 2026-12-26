@@ -378,10 +378,7 @@ export function Timeline() {
 									style={{
 										height: `${Math.max(
 											tracksContainerHeight.min,
-											Math.min(
-												tracksContainerHeight.max,
-												getTotalTracksHeight({ tracks }),
-											),
+											getTotalTracksHeight({ tracks }),
 										)}px`,
 									}}
 								>

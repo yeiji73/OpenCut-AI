@@ -137,10 +137,13 @@ def _fallback_diarization(audio_path: str, num_speakers: Optional[int] = None) -
         # No silences found — single speaker for entire audio
         return [{"speaker": "SPEAKER_A", "start": 0.0, "end": total_duration}]
 
-    # Build speech segments between silences
+    # Build speech segments between silences.
+    # Without pyannote voice embeddings, alternating speakers on every pause
+    # falsely splits single-narrator videos into Speaker A / Speaker B.
+    # Default to a single speaker unless num_speakers is explicitly specified.
     segments = []
     current_speaker_idx = 0
-    max_speakers = num_speakers or 2
+    max_speakers = num_speakers if (num_speakers is not None and num_speakers >= 1) else 1
     speaker_labels = [f"SPEAKER_{chr(65 + i)}" for i in range(max_speakers)]
 
     # First speech segment (before first silence)

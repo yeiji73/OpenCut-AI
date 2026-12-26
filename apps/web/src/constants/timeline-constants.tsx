@@ -30,7 +30,7 @@ export const TRACK_CONFIG: Record<
 	}
 > = {
 	video: {
-		background: "transparent",
+		background: "bg-muted/60 border border-border/70",
 		height: 60,
 		defaultName: "Video track",
 		icon: <OcVideoIcon className="text-muted-foreground size-4 shrink-0" />,

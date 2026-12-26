@@ -48,7 +48,26 @@ export function AIStatusIndicator({
 }: AIStatusIndicatorProps) {
 	const [isOpen, setIsOpen] = useState(false);
 	const [uptime, setUptime] = useState(0);
-	const { services } = useServiceHealth(isOpen);
+	const { services } = useServiceHealth(status.connected || isOpen);
+
+	const serviceSummary = (() => {
+		const llmReady =
+			services.ollama.status === "running" &&
+			Array.isArray(services.ollama.models) &&
+			services.ollama.models.length > 0;
+		const ttsReady =
+			services.tts.status === "running" && services.tts.model_loaded === true;
+		const whisperReady =
+			services.whisper.status === "running" &&
+			services.whisper.model_loaded === true;
+		const imageReady =
+			services.image.status === "running" &&
+			services.image.model_loaded === true;
+		const readyCount = [llmReady, ttsReady, whisperReady, imageReady].filter(
+			Boolean,
+		).length;
+		return { llmReady, ttsReady, whisperReady, imageReady, readyCount, total: 4 };
+	})();
 
 	// Track uptime when connected
 	useEffect(() => {
@@ -87,37 +106,78 @@ export function AIStatusIndicator({
 		<Popover open={isOpen} onOpenChange={setIsOpen}>
 			<PopoverTrigger asChild>
 				<button
+					key={status.connected ? "ai-status-connected" : "ai-status-disconnected"}
 					type="button"
+					translate="no"
 					className={cn(
-						"inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-all cursor-pointer border",
+						"notranslate inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-all cursor-pointer border",
 						status.connected
 							? "text-foreground border-border hover:bg-accent"
 							: "text-red-400 border-red-500/20 hover:bg-red-500/10",
 						isOpen && "bg-accent",
 						className,
 					)}
-					aria-label={`AI backend ${status.connected ? "connected" : "disconnected"}`}
+					aria-label={
+						status.connected
+							? `AI Connected (${serviceSummary.readyCount}/${serviceSummary.total} services ready)`
+							: "AI backend disconnected"
+					}
+					title={
+						status.connected
+							? `AI Connected — LLM: ${serviceSummary.llmReady ? "Online" : "Offline"}, Whisper: ${serviceSummary.whisperReady ? "Loaded" : "Not loaded"}, Voice: ${serviceSummary.ttsReady ? "Loaded" : "Not loaded"}, Image: ${serviceSummary.imageReady ? "Loaded" : "Not loaded"}`
+							: "AI backend disconnected"
+					}
 				>
 					<span className="relative flex size-2">
 						{status.connected && (
-							<span className="absolute inline-flex size-full rounded-full opacity-75 animate-ping bg-green-400" />
+							<span
+								className={cn(
+									"absolute inline-flex size-full rounded-full opacity-75 animate-ping",
+									serviceSummary.readyCount === serviceSummary.total
+										? "bg-green-400"
+										: "bg-emerald-400",
+								)}
+							/>
 						)}
 						<span
 							className={cn(
 								"relative inline-flex size-2 rounded-full",
-								status.connected ? "bg-green-500" : "bg-red-500",
+								!status.connected
+									? "bg-red-500"
+									: serviceSummary.readyCount > 0
+										? "bg-green-500"
+										: "bg-yellow-500",
 							)}
 						/>
 					</span>
-					<span className="hidden sm:inline font-medium">
-						{status.connected ? "AI" : "AI Off"}
-					</span>
-					{status.connected && status.modelsLoaded.length > 0 && (
-						<Badge
-							variant="secondary"
-							className="text-[9px] px-1 py-0 h-3.5 font-mono"
+					{/* Key by connection state so browser auto-translation does not leave stale "AI Off" text nodes */}
+					{status.connected ? (
+						<span
+							key="ai-online"
+							translate="no"
+							className="notranslate hidden sm:inline font-medium"
 						>
-							{status.modelsLoaded.length}
+							{serviceSummary.llmReady && serviceSummary.readyCount < serviceSummary.total
+								? "AI (LLM)"
+								: "AI Online"}
+						</span>
+					) : (
+						<span
+							key="ai-offline"
+							translate="no"
+							className="notranslate hidden sm:inline font-medium"
+						>
+							AI Off
+						</span>
+					)}
+					{status.connected && (
+						<Badge
+							key={`ai-count-${serviceSummary.readyCount}`}
+							variant="secondary"
+							translate="no"
+							className="notranslate text-[9px] px-1 py-0 h-3.5 font-mono"
+						>
+							{serviceSummary.readyCount}/{serviceSummary.total}
 						</Badge>
 					)}
 				</button>

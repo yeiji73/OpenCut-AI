@@ -35,19 +35,36 @@ app.add_middleware(
 UPLOAD_DIR = Path("uploads")
 UPLOAD_DIR.mkdir(exist_ok=True)
 
-# Initialize MediaPipe face detection (lazy)
+# Initialize face detector (lazy): prefer MediaPipe solutions when available,
+# fall back to OpenCV Haar cascade when mediapipe >= 0.10.30 omits mp.solutions.
 _detector = None
+_detector_kind: Optional[str] = None
 
 
 def _get_detector():
-    global _detector
+    global _detector, _detector_kind
     if _detector is None:
-        mp_face = mp.solutions.face_detection
-        _detector = mp_face.FaceDetection(
-            model_selection=1,  # 1 = full range (better for far faces)
-            min_detection_confidence=0.5,
-        )
-    return _detector
+        if hasattr(mp, "solutions") and hasattr(mp.solutions, "face_detection"):
+            mp_face = mp.solutions.face_detection
+            _detector = mp_face.FaceDetection(
+                model_selection=1,  # 1 = full range (better for far faces)
+                min_detection_confidence=0.5,
+            )
+            _detector_kind = "mediapipe"
+            logger.info("Initialized MediaPipe face detector")
+        else:
+            cascade_path = os.path.join(
+                cv2.data.haarcascades, "haarcascade_frontalface_default.xml"
+            )
+            cascade = cv2.CascadeClassifier(cascade_path)
+            if cascade.empty():
+                raise RuntimeError(f"Failed to load OpenCV Haar cascade at {cascade_path}")
+            _detector = cascade
+            _detector_kind = "opencv"
+            logger.warning(
+                "mediapipe.solutions is unavailable; using OpenCV Haar cascade fallback"
+            )
+    return _detector, _detector_kind
 
 
 def _get_video_info(path: str) -> dict:
@@ -85,7 +102,7 @@ def _detect_faces_in_video(
 
     Coordinates are normalized 0-1 relative to frame dimensions.
     """
-    detector = _get_detector()
+    detector, detector_kind = _get_detector()
     cap = cv2.VideoCapture(video_path)
 
     if not cap.isOpened():
@@ -94,7 +111,7 @@ def _detect_faces_in_video(
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     duration = total_frames / fps
-    frame_interval = int(fps * sample_interval)
+    frame_interval = max(1, int(fps * sample_interval))
 
     results = []
     frame_idx = 0
@@ -107,19 +124,37 @@ def _detect_faces_in_video(
             break
 
         timestamp = frame_idx / fps
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        detection_result = detector.process(rgb)
-
         faces = []
-        if detection_result.detections:
-            for det in detection_result.detections:
-                bbox = det.location_data.relative_bounding_box
+
+        if detector_kind == "mediapipe":
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            detection_result = detector.process(rgb)
+            if detection_result.detections:
+                for det in detection_result.detections:
+                    bbox = det.location_data.relative_bounding_box
+                    faces.append({
+                        "x": round(float(bbox.xmin), 4),
+                        "y": round(float(bbox.ymin), 4),
+                        "width": round(float(bbox.width), 4),
+                        "height": round(float(bbox.height), 4),
+                        "confidence": round(float(det.score[0]), 3),
+                    })
+        else:
+            fh, fw = frame.shape[:2]
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            rects = detector.detectMultiScale(
+                gray,
+                scaleFactor=1.1,
+                minNeighbors=5,
+                minSize=(30, 30),
+            )
+            for (x, y, w, h) in rects:
                 faces.append({
-                    "x": round(float(bbox.xmin), 4),
-                    "y": round(float(bbox.ymin), 4),
-                    "width": round(float(bbox.width), 4),
-                    "height": round(float(bbox.height), 4),
-                    "confidence": round(float(det.score[0]), 3),
+                    "x": round(float(x) / max(1, fw), 4),
+                    "y": round(float(y) / max(1, fh), 4),
+                    "width": round(float(w) / max(1, fw), 4),
+                    "height": round(float(h) / max(1, fh), 4),
+                    "confidence": 0.8,
                 })
 
         results.append({

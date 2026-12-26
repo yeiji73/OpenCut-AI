@@ -162,7 +162,9 @@ export const useYouTubeReelsStore = create<YouTubeReelsState>()(
 		const { analyzeJobId, detectedClips, selectedIndices, config } = get();
 		if (!analyzeJobId) return;
 
-		const selected = detectedClips.filter((c) => selectedIndices.has(c.index));
+		const selected = detectedClips
+			.filter((c) => selectedIndices.has(c.index))
+			.sort((a, b) => a.start - b.start);
 		if (selected.length === 0) return;
 
 		set({ phase: "exporting", jobProgress: 0, jobMessage: `Generating ${selected.length} reels...` });
@@ -170,8 +172,8 @@ export const useYouTubeReelsStore = create<YouTubeReelsState>()(
 		try {
 			const resp = await aiClient.youtubeGenerateClips(
 				analyzeJobId,
-				selected.map((c) => ({
-					clip_index: c.index,
+				selected.map((c, idx) => ({
+					clip_index: idx,
 					start: c.start,
 					end: c.end,
 					title: c.title,

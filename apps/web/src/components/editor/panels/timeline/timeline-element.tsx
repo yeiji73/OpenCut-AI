@@ -622,7 +622,11 @@ export function renderTiledMedia({
 				backgroundPosition: "left center",
 				pointerEvents: "none",
 			}}
-		/>
+		>
+			<span className="absolute top-1 left-1 max-w-[calc(100%-8px)] truncate rounded bg-black/60 px-1 py-0.5 text-[10px] leading-none text-white">
+				{element.name}
+			</span>
+		</div>
 	);
 }
 

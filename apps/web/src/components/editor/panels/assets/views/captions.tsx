@@ -231,23 +231,62 @@ export function Captions() {
 			}
 			setSubtitleTracks([]);
 
-			// Find the media file from the timeline
+			// Find the media file from the timeline (prefer selected clip, then audio tracks, then video tracks)
 			setProcessingStep("Finding media...");
 			bgTasks.updateTask(taskId, { progress: "Finding media..." });
 			const tracks = editor.timeline.getTracks();
+			const selectedElements = editor.selection.getSelectedElements();
 			let foundMediaId: string | null = null;
 
-			for (const track of tracks) {
-				for (const element of track.elements) {
-					if (
-						(track.type === "video" || track.type === "audio") &&
-						hasMediaId(element as TimelineElement)
-					) {
-						foundMediaId = (element as TimelineElement & { mediaId: string }).mediaId;
+			// 1. Prefer currently selected video/audio element on the timeline
+			for (const sel of selectedElements) {
+				const track = tracks.find((t) => t.id === sel.trackId);
+				const element = track?.elements.find((e) => e.id === sel.elementId);
+				if (
+					track &&
+					element &&
+					(track.type === "video" || track.type === "audio") &&
+					hasMediaId(element as TimelineElement)
+				) {
+					foundMediaId = (element as TimelineElement & { mediaId: string }).mediaId;
+					break;
+				}
+			}
+
+			// 2. Otherwise collect all audio/video clips (audio tracks first, then latest added video clip on playhead or track)
+			if (!foundMediaId) {
+				const playheadTime = editor.playback.getCurrentTime();
+				const orderedTracks = [
+					...tracks.filter((t) => t.type === "audio"),
+					...tracks.filter((t) => t.type === "video"),
+				];
+
+				// Prefer element under playhead first (use half-open [start, end) so boundary picks the clip starting there)
+				for (const track of orderedTracks) {
+					const atPlayhead = track.elements.find(
+						(el) =>
+							hasMediaId(el as TimelineElement) &&
+							playheadTime >= el.startTime &&
+							playheadTime < el.startTime + el.duration,
+					);
+					if (atPlayhead) {
+						foundMediaId = (atPlayhead as TimelineElement & { mediaId: string }).mediaId;
 						break;
 					}
 				}
-				if (foundMediaId) break;
+
+				// Fall back to last/first media element on timeline
+				if (!foundMediaId) {
+					for (const track of orderedTracks) {
+						for (const element of track.elements) {
+							if (hasMediaId(element as TimelineElement)) {
+								foundMediaId = (element as TimelineElement & { mediaId: string }).mediaId;
+								break;
+							}
+						}
+						if (foundMediaId) break;
+					}
+				}
 			}
 
 			if (!foundMediaId) {

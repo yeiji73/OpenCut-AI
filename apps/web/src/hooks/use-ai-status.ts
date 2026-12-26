@@ -5,7 +5,7 @@ import type { AIErrorType } from "@/types/ai";
 
 const POLL_INTERVAL = 30_000;
 const RETRY_INTERVAL = 5_000;
-const MAX_TRANSIENT_FAILURES = 2;
+const MAX_TRANSIENT_FAILURES = 4;
 
 function classifyError(error: unknown): { message: string; errorType: AIErrorType } {
 	if (error instanceof AIClientError) {

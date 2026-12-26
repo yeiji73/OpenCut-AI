@@ -35,10 +35,10 @@ const STYLE_OPTIONS = [
 ];
 
 const DURATION_OPTIONS = [
-	{ value: 10, label: "10s" },
-	{ value: 15, label: "15s" },
-	{ value: 30, label: "30s" },
-	{ value: 60, label: "60s" },
+	{ value: 10, label: "10 sec" },
+	{ value: 15, label: "15 sec" },
+	{ value: 30, label: "30 sec" },
+	{ value: 60, label: "60 sec" },
 ];
 
 const LANGUAGE_OPTIONS = [
@@ -255,8 +255,15 @@ export function TemplatePanel({ className }: TemplatePanelProps) {
 					});
 				}
 				// else still running — keep polling
-			} catch {
-				// Backend not reachable — keep trying
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : "";
+				// If the backend no longer has this job (404 / expired after restart), clear stale state
+				if (msg.includes("404") || msg.toLowerCase().includes("not found")) {
+					if (intervalHandle) { clearInterval(intervalHandle); intervalHandle = null; }
+					setIsGenerating(false);
+					clearJobStorage();
+					useBackgroundTasksStore.getState().removeTask(taskId);
+				}
 			}
 		};
 
@@ -697,7 +704,7 @@ export function TemplatePanel({ className }: TemplatePanelProps) {
 					)}
 
 					{/* Template history — newest first, each collapsible */}
-					<div className="space-y-2">
+					<div translate="no" className="notranslate space-y-2">
 						{templateHistory.map((stored) => {
 							const isActive = activeTemplateId === stored.id;
 							return (

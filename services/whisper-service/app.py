@@ -181,22 +181,40 @@ class WhisperService:
 
         logger.info("Transcribing '%s' (language=%s)...", audio_path, language or "auto")
 
-        segments_iter, info = self._model.transcribe(
-            audio_path,
-            language=language,
-            beam_size=5,
-            word_timestamps=True,
-            vad_filter=True,
-            vad_parameters={
-                "min_silence_duration_ms": 500,
-                "speech_pad_ms": 200,
-            },
-        )
+        try:
+            segments_iter, info = self._model.transcribe(
+                audio_path,
+                language=language,
+                beam_size=5,
+                word_timestamps=True,
+                vad_filter=True,
+                vad_parameters={
+                    "min_silence_duration_ms": 500,
+                    "speech_pad_ms": 200,
+                },
+            )
+            raw_segments = list(segments_iter)
+        except ValueError as exc:
+            # faster-whisper raises ValueError("max() arg is an empty sequence")
+            # when the file has no audio track or VAD filters out 100% silence.
+            if "empty sequence" in str(exc):
+                logger.warning(
+                    "No speech/audio detected in '%s' (%s); returning empty transcript.",
+                    audio_path,
+                    exc,
+                )
+                return TranscriptionResult(
+                    text="",
+                    segments=[],
+                    language=language or "unknown",
+                    duration=0.0,
+                )
+            raise
 
         segments: list[TranscriptionSegment] = []
         full_text_parts: list[str] = []
 
-        for idx, seg in enumerate(segments_iter):
+        for idx, seg in enumerate(raw_segments):
             words = []
             if seg.words:
                 for w in seg.words:

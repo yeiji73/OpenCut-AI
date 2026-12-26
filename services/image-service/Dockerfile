@@ -3,7 +3,7 @@ FROM python:3.11-slim
 COPY --from=ghcr.io/astral-sh/uv:0.9.28 /uv /uvx /bin/
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl libgl1 libglib2.0-0 \
+    curl ffmpeg libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

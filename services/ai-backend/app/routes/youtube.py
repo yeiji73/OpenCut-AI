@@ -236,11 +236,24 @@ async def analyze_video(request: AnalyzeRequest):
                 analysis_job.job_id, status=status, progress=progress, message=message,
             )
 
+        # Detect visual slide/scene boundaries from the source video so clips
+        # align with slide transitions instead of cutting mid-slide.
+        slide_changes: list[float] = []
+        video_url = job.result.get("video_url")
+        if video_url:
+            try:
+                await on_progress("analyzing", 0.08, "Detecting slide & scene transitions...")
+                full_video = await youtube_service.download_full_video(video_url, request.job_id)
+                slide_changes = await youtube_service.detect_slide_changes(full_video)
+            except Exception as exc:
+                logger.warning("Skipping visual slide detection for job %s: %s", request.job_id, exc)
+
         result = await clip_detector.detect_clips(
             audio_path=audio_path,
             config=config,
             on_progress=on_progress,
             youtube_captions=youtube_captions,
+            slide_changes=slide_changes,
         )
 
         result["video_url"] = job.result.get("video_url")
@@ -324,9 +337,10 @@ async def generate_clips(request: GenerateClipsRequest):
 
             full_video = await youtube_service.download_full_video(video_url, ingest_job_id)
 
-            # Step 2: Cut each clip from the full video using FFmpeg
+            # Step 2: Cut each clip from the full video in chronological order
+            ordered_clips = sorted(request.selected_clips, key=lambda c: c.start)
             clips_data = []
-            for i, clip in enumerate(request.selected_clips):
+            for i, clip in enumerate(ordered_clips):
                 progress = 0.10 + (i / total) * 0.30
                 await job_queue.update_job(
                     gen_job.job_id, status="downloading", progress=progress,
@@ -334,10 +348,10 @@ async def generate_clips(request: GenerateClipsRequest):
                 )
 
                 clip_video = await youtube_service.cut_clip(
-                    full_video, ingest_job_id, clip.clip_index, clip.start, clip.end,
+                    full_video, ingest_job_id, i, clip.start, clip.end,
                 )
                 clips_data.append({
-                    "clip_index": clip.clip_index,
+                    "clip_index": i,
                     "start": clip.start,
                     "end": clip.end,
                     "title": clip.title,
@@ -477,7 +491,7 @@ async def download_single_clip(job_id: str, clip_index: int):
     if not file_path or not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="Clip file not found on disk.")
 
-    filename = f"reel_{clip_index + 1}.mp4"
+    filename = f"reel_{clip_index + 1:02d}.mp4"
     return FileResponse(
         file_path,
         media_type="video/mp4",

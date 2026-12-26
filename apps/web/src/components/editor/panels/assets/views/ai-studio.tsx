@@ -156,7 +156,7 @@ const VIDEO_WORKFLOWS: {
 	},
 	{
 		id: "short",
-		title: "Short-form content",
+		title: "Short-form video",
 		description: "TikTok, Reels, or YouTube Shorts",
 		steps: [
 			{
@@ -480,30 +480,37 @@ export function AIStudioView() {
 	return (
 		<div className="relative flex h-full flex-col overflow-hidden">
 			{/* Header */}
-			<div className="bg-background h-11 shrink-0 px-4 pr-2 flex items-center justify-between border-b">
-				<div className="flex items-center gap-2">
-					{activeModel && (
-						<Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-mono">
-							{activeModel}
-						</Badge>
-					)}
-					{!isConnected && (
-						<Badge variant="outline" className="text-[8px] px-1.5 py-0 text-yellow-500 border-yellow-500/30">
-							Offline
-						</Badge>
-					)}
-				</div>
-				<div className="flex items-center gap-1">
+			<div className="bg-background shrink-0 px-2.5 py-2 flex flex-col gap-1.5 border-b">
+				<div className="flex items-center justify-between gap-2">
+					<div className="flex items-center gap-1.5 min-w-0">
+						{activeModel && (
+							<Badge
+								variant="secondary"
+								translate="no"
+								className="notranslate text-[10px] px-1.5 py-0 font-mono truncate max-w-[180px]"
+							>
+								{activeModel}
+							</Badge>
+						)}
+						{!isConnected && (
+							<Badge variant="outline" className="text-[8px] px-1.5 py-0 text-yellow-500 border-yellow-500/30">
+								Offline
+							</Badge>
+						)}
+					</div>
 					{(mode === "chat" || mode === "transcript") && messages.length > 0 && (
 						<Button
 							variant="ghost"
 							size="sm"
-							className="h-6 text-[10px] px-1.5 text-muted-foreground"
+							className="h-6 text-[10px] px-1.5 text-muted-foreground shrink-0"
 							onClick={clearMessages}
+							title="Clear chat"
 						>
 							<HugeiconsIcon icon={Delete02Icon} className="size-3" />
 						</Button>
 					)}
+				</div>
+				<div className="flex flex-wrap items-center gap-1">
 					{hasTranscript && (
 						<Button
 							variant={mode === "transcript" ? "secondary" : "ghost"}
@@ -748,12 +755,18 @@ export function AIStudioView() {
 						{messages.map((msg) => (
 							<div key={msg.id} className="mb-3">
 								{msg.role === "user" ? (
-									<div className="rounded-lg bg-primary text-primary-foreground ml-6 px-3 py-2 text-xs">
+									<div
+										translate="no"
+										className="notranslate rounded-lg bg-primary text-primary-foreground ml-6 px-3 py-2 text-xs"
+									>
 										{msg.content}
 									</div>
 								) : (
 									<div className="rounded-lg bg-muted mr-2 px-3 py-2.5">
-										<div className="prose-studio text-xs leading-relaxed">
+										<div
+											translate="no"
+											className="notranslate prose-studio text-xs leading-relaxed"
+										>
 											<ReactMarkdown
 												components={{
 													h1: ({ children }) => <h3 className="text-sm font-bold mt-2 mb-1">{children}</h3>,
